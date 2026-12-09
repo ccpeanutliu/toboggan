@@ -1,0 +1,31 @@
+# 開發機（Mac、CPU）上的替身模型設定。
+#
+# Qwen3.5-0.8B 和 Qwen3.8-27B 是同一個架構（model_type qwen3_5：每 3 層 GDN 配 1 層 gated attention），
+# 只是維度小，所以能在沒有 GPU 的開發機上產生真實權重的 golden，讓 M1 先對它開發。
+# 它不能取代 27B 的 golden 與 gap report，差異見 docs/devlog/2026-12-09-m1-reference-engine.md。
+#
+# 權重來源：https://huggingface.co/Qwen/Qwen3.5-0.8B（Apache-2.0），2026-12-09 下載，sha256 已對過 Hub。
+
+[run]
+gpu_label = "mac-cpu"
+work_dir = "work"                       # 相對於執行指令時的目錄，請在 repo 根目錄執行；/work/ 已在 .gitignore
+report_dir = "reports"
+
+[preflight]
+require_gpu = false
+hash_weights = false
+
+[models.qwen3_5_0_8b]
+path = "~/models/Qwen3.5-0.8B"
+served_name = "Qwen/Qwen3.5-0.8B"
+
+[models.qwen3_5_0_8b.golden]
+dtypes = ["fp32", "bf16"]
+device_map = "cpu"
+trust_remote_code = false
+
+[models.qwen3_5_0_8b.golden.thinking]
+# Qwen3.5 的 chat template 只有 enable_thinking，沒有 reasoning_effort，所以 low 用預設值
+default = {}
+off = { enable_thinking = false }
+low = {}

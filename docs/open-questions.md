@@ -37,6 +37,16 @@
 | vLLM 的 Qwen4 recipe 要求 vLLM >= 0.36.0（撰寫時還沒正式釋出，用 nightly），image 是 `vllm/vllm-openai:qwen4`。Qwen3.8 的 recipe 要求 vLLM >= 0.17.0 與 transformers >= 5.8.0，image 是 `vllm/vllm-openai:qwen38` | `recipes.vllm.ai` 的兩頁 |
 | vLLM 的文章與兩份 recipe 都沒有提到 A100、Ampere 或 SM80 | 同上，以及 `vllm.ai/blog/2026-12-04-qwen4-35b-a3b` |
 
+### 寫 M1 時查到的
+
+| 事實 | 來源 |
+| --- | --- |
+| **GDN state 的實際大小（Qwen3.8-27B）**：48 個 GDN 層，每層 recurrent state `[48, 128, 128]`（value head 48、key head 16，各 128 維），dtype 是 fp32，3 MiB；conv state `[10240, 3]`，模型 dtype，bf16 時 60 KiB。每條 sequence 合計 **146.8 MiB**，比計畫第 3 節估的 75 MB 大一倍（估算大概是用 bf16 算的）。計畫裡「32 個 state slot 約 2.4 GB」要改成約 4.6 GiB，KV 的空間相應變少。KV cache 是每 token 64 KiB（16 個 attention 層 × K、V × 4 個 KV head × 256 維 × bf16） | Hugging Face `Qwen/Qwen3.8-27B` 的 `config.json`；transformers `Qwen3_5GatedDeltaNet` 與 `torch_chunk_gated_delta_rule`（state 在 fp32 計算與保存）；config 的 `mamba_ssm_dtype: "float32"` |
+| Qwen3.5-0.8B 和 Qwen3.8-27B 是同一個架構（`model_type: qwen3_5`），差在維度：24 層、hidden 1024、GDN 的 key/value head 都是 16（沒有分組）、`tie_word_embeddings: true`。它的 repo 沒有 `generation_config.json`，eos 只有 config 裡的 248044 | Hugging Face `Qwen/Qwen3.5-0.8B` 的 `config.json` 與檔案清單 |
+| 純文字輸入時，interleaved mrope 等於一般的一維 RoPE：T、H、W 三組 position id 相同，`recomposition_frequencies` 交錯拼回去的結果不變 | transformers `Qwen3_5TextRotaryEmbedding`；本 repo `tests/unit/test_kernels.py::test_rope_matches_hf_interleaved_mrope_for_text`（逐位元相同） |
+| HF 的 causal conv1d 參考實作（`F.conv1d(groups=C)`）在 CPU 上被拆成 C 次小卷積，Qwen3.5-0.8B 每個 decode token 約 1 秒，產生 golden 很慢。engine 的 reference 改用 unfold 加乘加，數學相同 | 2026-12-09 在 MacBook Air M4 上用 `torch.profiler` 量到 `aten::_slow_conv2d_forward` 佔 68% |
+
+
 ## 未決
 
 ### 需要 owner 回答
@@ -62,17 +72,18 @@
 
 ### 需要從 reference 查證
 
-- [ ] GDN state 的實際 shape 與 dtype。計畫裡的 75 MB 與 31 MB 是估算。M1 開始前要讀 `Qwen3_5GatedDeltaNet` 確認。
 - [ ] FlashAttention 與 FlashInfer 在 SM80 上實際支援的 op。要在 A100 上實測。
 
 ### M0 的設計決定，需要確認
 
-- [ ] **「最終 logits」存多少。** Golden 存的是最後一個位置的完整 logits，加上每個位置的 top-20，沒有存完整的 `[T, vocab]`。完整版在 Qwen3.8 上每 1,000 token 約 1 GB（fp32）。如果 M1 的逐層 diff 需要每個位置的完整 logits，要改 `tools/golden/generate.py` 並重跑。
+- [x] **「最終 logits」存多少。** Golden 存最後一個位置的完整 logits 加上每個位置的 top-20。M1 的 `tools/layerdiff` 用這些就夠了（比每個位置的 top-1 與最後位置 logits 的相對誤差），不需要完整的 `[T, vocab]`。
 - [ ] **長 prompt 只存部分位置。** 超過 4,096 token 的 prompt 只存前 2,048 與後 2,048 個位置的 hidden state。
 - [ ] **A100 上要試哪些 vLLM 組合。** `configs/m0.a100.example.toml` 裡有兩個非 recipe 的組合，旗標是我從 recipe 的指令推出來的，沒有驗證過。
 - [ ] **兩個模型用不同的 vLLM image。** 計畫說「用同樣的 vLLM image 跑兩個模型」，但官方 recipe 給的是兩個 image（`qwen38` 與 `qwen4`）。設定檔範例照 recipe 寫。要不要改成都用 `qwen4` 由 owner 決定。
 
 ### 會影響 M3 與 M4
+
+- [ ] **Runtime 要不要保留 transformers。** M1 的 frontend 直接用 transformers 的 tokenizer 與 `apply_chat_template`，保證 token id 和 golden 相同（HF 的 chat template 還會處理使用者文字裡的控制 token，自己重寫容易出錯）。代價是 serving 的 process 要 import transformers。M3 寫 server 時決定要不要換掉。Qwen4 的 tokenizer 需要 `trust_remote_code`，和計畫第 10 節「serving 不執行 hub 的程式碼」衝突，M5 前要有解法。
 
 - [ ] **Bench 用了兩個不在計畫第 9 節的東西**：`/v1/completions` 的 token id 陣列 prompt，以及 vLLM 的擴充欄位 `ignore_eos`。本引擎要和 vLLM 用同一組 request 比效能的話，M3 要支援這兩樣，或者 bench 要換做法。vLLM 接不接受這兩樣，fixture 的 `completions_token_ids` 與 `completions_ignore_eos` 會錄到。
 - [ ] **Qwen4 怎麼關 thinking。** Model card 說在 `chat_template_kwargs` 設 `reasoning_effort: "off"`；vLLM 的 recipe 說在 request 頂層設 `reasoning_effort`，而且關閉要用 `"none"`，不是 `"off"`。兩種寫法 fixture 都會錄。

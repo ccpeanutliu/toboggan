@@ -31,6 +31,7 @@ def load_config(path: str | Path) -> dict:
     models = cfg.get("models")
     if not isinstance(models, dict) or not models:
         raise ConfigError("設定檔至少要有一個 [models.<name>]")
+    _expand_home(cfg)
     for name, model in models.items():
         for key in ("path", "served_name"):
             if not model.get(key):
@@ -68,6 +69,26 @@ def load_config(path: str | Path) -> dict:
     if len(names) != len(set(names)):
         raise ConfigError("[[servers]] 的 name 不可重複")
     return cfg
+
+
+def _expand_home(cfg: dict) -> None:
+    """路徑開頭的 ~ 換成家目錄，讓開發機的設定檔不必寫死使用者名稱。"""
+    run = cfg["run"]
+    for key in ("work_dir", "report_dir"):
+        if isinstance(run.get(key), str):
+            run[key] = str(Path(run[key]).expanduser())
+    for value in run.get("extra_mounts", []) or []:
+        if not isinstance(value, str):
+            raise ConfigError("[run] extra_mounts 必須是字串陣列")
+    if isinstance(run.get("extra_mounts"), list):
+        run["extra_mounts"] = [str(Path(v).expanduser()) for v in run["extra_mounts"]]
+    for model in cfg["models"].values():
+        for key in ("path", "expected_sha256_file"):
+            if isinstance(model.get(key), str):
+                model[key] = str(Path(model[key]).expanduser())
+        golden = model.get("golden")
+        if isinstance(golden, dict) and isinstance(golden.get("tokenizer_path"), str):
+            golden["tokenizer_path"] = str(Path(golden["tokenizer_path"]).expanduser())
 
 
 def model_config(cfg: dict, name: str) -> dict:

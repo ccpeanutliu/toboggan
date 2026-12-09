@@ -8,7 +8,7 @@
 
 M0（基準與缺口實測）的腳本已經寫完，並在 Mac 上用 tiny-config 模型與假 server 驗證過整條流程。**還沒有在任何 GPU 上執行過**，所以 gap report、baseline 數字、真實權重的 golden 都還不存在。
 
-計畫規定 gap report 與 golden 存在之前不寫 engine 程式碼，所以 repo 裡目前只有 `tools/`，沒有 `engine/`。各 milestone 的狀態見 [docs/status.md](docs/status.md)。
+M1（單一 sequence 的正確 forward）依 owner 的決定先對替身模型 Qwen3.5-0.8B 開發：它和 Qwen3.8-27B 同架構，可以在 Mac 的 CPU 上產生真實權重的 golden。engine 的 reference 實作在 `engine/`，逐層比對工具是 `tools/layerdiff`。各 milestone 的狀態見 [docs/status.md](docs/status.md)。
 
 ## 怎麼開始
 
@@ -30,6 +30,8 @@ make lint
 
 | 路徑 | 內容 |
 | --- | --- |
+| `engine/` | Engine 本體。目前有 kernel registry 與 reference kernel、Qwen3.8 的 model file、safetensors loader、M1 用的單一 sequence cache、tokenizer |
+| `tools/layerdiff/` | 逐層比對 engine 與 golden，指出第一個超過容忍值的層 |
 | `tools/golden/` | 用 HF transformers 產生 reference 輸出：每層 hidden state、logits、greedy 輸出 |
 | `tools/bench/` | 固定 workload 的效能基準，可以打 vLLM 也可以打本引擎 |
 | `tools/record/` | 錄下 vLLM 對一組標準 request 的 response，當作相容性 fixture |
@@ -40,7 +42,7 @@ make lint
 | `env/` | 環境包（Docker image）的 Dockerfile 與建置腳本 |
 | `configs/` | 設定檔範例。路徑全部寫在設定檔，程式裡沒有寫死的路徑 |
 | `tests/tiny/` | tiny-config 模型的測試 |
-| `tests/unit/` | 工具與流程的測試 |
+| `tests/unit/` | kernel、loader、工具與流程的測試 |
 | `tests/support/` | tiny 模型的建立方式、測試用的假 OpenAI server |
 | `reports/` | 從 GPU 環境帶出來的報告 |
 | `docs/` | 狀態、未決問題、執行手冊、開發日誌 |

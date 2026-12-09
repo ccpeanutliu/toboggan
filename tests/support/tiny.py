@@ -221,8 +221,11 @@ def _corpus() -> list[str]:
     return texts
 
 
-def save_tiny(kind: str, out_dir: Path, seed: int = 0) -> Path:
-    """建立並存下一個 tiny checkpoint（含 vision encoder、tokenizer、generation_config）。"""
+def save_tiny(kind: str, out_dir: Path, seed: int = 0, tie: bool = False) -> Path:
+    """建立並存下一個 tiny checkpoint（含 vision encoder、tokenizer、generation_config）。
+
+    tie=True 時 lm_head 與 embed_tokens 共用權重，和 Qwen3.5-0.8B 相同（27B 不共用）。
+    """
     from transformers import GenerationConfig
 
     torch.manual_seed(seed)
@@ -230,9 +233,9 @@ def save_tiny(kind: str, out_dir: Path, seed: int = 0) -> Path:
         from transformers.models.qwen3_5 import Qwen3_5Config, Qwen3_5ForConditionalGeneration
 
         config = Qwen3_5Config(
-            text_config=qwen3_8_text_config(),
+            text_config=qwen3_8_text_config() | {"tie_word_embeddings": tie},
             vision_config=_VISION | {"model_type": "qwen3_5"},
-            **_VLM_TOKENS,
+            **(_VLM_TOKENS | {"tie_word_embeddings": tie}),
         )
         model = Qwen3_5ForConditionalGeneration(config)
     elif kind == "qwen4":

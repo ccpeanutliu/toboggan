@@ -5,7 +5,7 @@
 | Milestone | 狀態 | 說明 |
 | --- | --- | --- |
 | M0 基準與缺口實測 | 腳本完成，等 GPU 執行 | 見下方 |
-| M1 Qwen3.8-27B 單一 sequence 的正確 forward | 未開始 | 計畫規定 M0 的 gap report 與 golden 存在後才能開始 |
+| M1 Qwen3.8-27B 單一 sequence 的正確 forward | 進行中（替身模型） | owner 決定先對 Qwen3.5-0.8B 的 golden 開發（見 AGENTS.md）；27B 與 GPU 上的驗收還沒做 |
 | M2 Engine loop 與雙 cache | 未開始 | |
 | M3 OpenAI-compatible server | 未開始 | |
 | M4 效能 | 未開始 | |
@@ -14,7 +14,19 @@
 | M7 Prod hardening | 未開始 | |
 | M8 選配與演練 | 未開始 | |
 
-## M0
+## M1
+
+依 owner 在 2026-12-09 的決定，M1 先用替身模型 Qwen3.5-0.8B（同架構、小維度）在 Mac 的 CPU 上開發與驗證。
+
+| 驗收項目（計畫 M1） | 狀態 |
+| --- | --- |
+| Weight loader（safetensors）、tokenizer、chat template | 完成。loader 對 tiny 與 0.8B 的 checkpoint 測過；frontend 送出的 token id 和 golden 在 20 個 prompt 上相同（tiny tokenizer） |
+| Reference kernel：attention、GDN 單步與 chunk、RMSNorm、partial RoPE、gated attention 的 gate | 完成，`engine/kernels/reference/`，對 HF 原始函式的測試在 `tests/unit/test_kernels.py` |
+| `tools/layerdiff` | 完成 |
+| tiny-config 在 fp32 下誤差 < 1e-5 | 通過，`tests/tiny/test_engine.py` |
+| 真實權重逐層誤差達標、greedy 256 token 與 HF 一致 | 替身模型：見最新的開發日誌。Qwen3.8-27B：未驗證（需要 GPU） |
+| A100 與 H100 都通過 | 未驗證 |
+
 
 M0 的驗收是四樣東西：`docs/gap-report.md`、golden、`tests/conformance/fixtures/`、baseline 數字表。四樣都要在 GPU 環境執行後才會有。其中 golden 本體留在 GPU 環境內，帶回 repo 的只有它的摘要檔（`reports/golden-summary-*.json`）。目前的狀態：
 
@@ -35,13 +47,13 @@ Mac 上的測試：
 make test
 ```
 
-2026-12-09 的結果：`65 passed in 66.17s`。
+2026-12-09 加入 M1 之後的結果：`127 passed in 102.62s`（M0 結束時是 65 passed）。
 
 ```bash
 make lint
 ```
 
-2026-12-09 的結果：`All checks passed!`、`49 files already formatted`。
+2026-12-09 的結果：`All checks passed!`、`85 files already formatted`。
 
 GPU 環境的執行方式見 [m0-runbook.md](m0-runbook.md)。
 

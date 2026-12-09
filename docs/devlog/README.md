@@ -16,5 +16,6 @@
 
 ## 清單
 
+- [2026-12-09：M1 reference engine（先對替身模型 Qwen3.5-0.8B）](2026-12-09-m1-reference-engine.md)
 - [2026-12-09：環境包做成 Docker image，驗收在容器裡執行](2026-12-09-env-image.md)
 - [2026-12-09：M0 的腳本與驗收流程](2026-12-09-m0-tooling.md)

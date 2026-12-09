@@ -6,6 +6,7 @@
 
 - **每做完一個部分，在 `docs/devlog/` 留一篇開發日誌**，寫給之後接手的人看。格式見 [docs/devlog/README.md](docs/devlog/README.md)。
 - 這個專案不走 Trello，照計畫直接實作。
+- **2026-12-09：先用替身模型開始 M1，GPU 上的驗證之後補。** Qwen3.5-0.8B 與 Qwen3.8-27B 是同一個架構（`model_type: qwen3_5`），可以在 Mac 的 CPU 上產生真實權重的 golden。所以 M1 先對它的 golden 開發，不等 GPU 環境的 gap report。27B 的 golden、gap report 與 GPU 上的驗收仍然要補，補上之前 M1 不算完成。設定檔是 `configs/proxy.qwen3_5_0_8b.toml`。
 
 ## 工作規則
 
@@ -18,7 +19,7 @@
 7. **小步前進。** 一次做一件事，做完時測試與 lint 全綠，並更新 `docs/status.md`。
 8. **授權。** 從其他專案複製程式碼前先確認 license，保留原始版權聲明，記錄在 `THIRD_PARTY.md`。
 9. **依賴固定版本。** `pyproject.toml` 裡全部 pin。升版單獨做，並重跑 golden。
-10. **從 M0 開始。** gap report 與 golden 存在之前，不寫 engine 程式碼。
+10. **從 M0 開始。** gap report 與 golden 存在之前，不寫 engine 程式碼。例外見上方 owner 在 2026-12-09 的指示：Qwen3.8 架構的 M1 可以先對替身模型的 golden 開發。
 
 ## 開發環境的限制
 
