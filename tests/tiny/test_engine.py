@@ -6,6 +6,7 @@ import pytest
 import torch
 from transformers import AutoModelForCausalLM
 
+from engine.cache.contiguous import SequenceCache
 from engine.core.greedy import greedy
 from engine.core.sequence import Batch
 from engine.loader.safetensors import load_qwen3_8
@@ -43,7 +44,9 @@ def test_every_layer_matches_hf_in_fp32(variant, T, request):
         for i, layer in enumerate(model.layers)
     ]
     with torch.inference_mode():
-        final = model.forward(Batch.single(ids, 0, True), model.new_cache(T), all_positions=True)
+        final = model.forward(
+            Batch.single(ids, 0, True), SequenceCache.for_model(model, T), all_positions=True
+        )
         ref = hf(input_ids=ids[None], output_hidden_states=True, use_cache=False)
     for h in hooks:
         h.remove()
@@ -75,8 +78,10 @@ def test_cache_path_equals_one_full_forward(tiny_qwen3_8):
     model, _ = load_qwen3_8(tiny_qwen3_8, torch.float32)
     ids = torch.randint(0, 500, (90,), generator=torch.Generator().manual_seed(3))
     with torch.inference_mode():
-        whole = model.forward(Batch.single(ids, 0, True), model.new_cache(90), all_positions=True)
-        cache = model.new_cache(90)
+        whole = model.forward(
+            Batch.single(ids, 0, True), SequenceCache.for_model(model, 90), all_positions=True
+        )
+        cache = SequenceCache.for_model(model, 90)
         parts = [
             model.forward(Batch.single(ids[:70], 0, True), cache, all_positions=True),
             model.forward(Batch.single(ids[70:80], 70, True), cache, all_positions=True),
@@ -89,14 +94,14 @@ def test_cache_path_equals_one_full_forward(tiny_qwen3_8):
 
 def test_cache_cannot_rewind(tiny_qwen3_8):
     model, _ = load_qwen3_8(tiny_qwen3_8, torch.float32)
-    cache = model.new_cache(10)
+    cache = SequenceCache.for_model(model, 10)
     model.forward(Batch.single([1, 2, 3], 0, True), cache)
     with pytest.raises(ValueError, match="位置"):
         model.forward(Batch.single([4], 1, False), cache)
-    with pytest.raises(NotImplementedError):
+    with pytest.raises(ValueError, match="cache 有 1 條"):
         two = Batch.single([1, 2], 0, True)
         two.cu_seqlens = torch.tensor([0, 1, 2], dtype=torch.int32)
-        model.forward(two, model.new_cache(4))
+        model.forward(two, SequenceCache.for_model(model, 4))
 
 
 def test_bf16_stays_close_to_hf(tiny_qwen3_8):
@@ -104,7 +109,9 @@ def test_bf16_stays_close_to_hf(tiny_qwen3_8):
     hf = _hf(tiny_qwen3_8, torch.bfloat16)
     ids = torch.randint(0, 500, (100,), generator=torch.Generator().manual_seed(5))
     with torch.inference_mode():
-        mine = model.forward(Batch.single(ids, 0, True), model.new_cache(100), all_positions=True)
+        mine = model.forward(
+            Batch.single(ids, 0, True), SequenceCache.for_model(model, 100), all_positions=True
+        )
         ref = hf(input_ids=ids[None], output_hidden_states=True, use_cache=False)
     assert mine.dtype == torch.bfloat16
     assert rel(mine, ref.hidden_states[-1][0]) < 1e-2

@@ -13,16 +13,17 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from engine.cache.contiguous import GdnState
+from engine.cache.view import CacheView
 from engine.kernels.registry import Kernels
 from engine.models.config import Qwen3_8Config
 from engine.models.layers.common import Weight
 
 
 class GatedDeltaNet(nn.Module):
-    def __init__(self, cfg: Qwen3_8Config, K: Kernels):
+    def __init__(self, cfg: Qwen3_8Config, layer_idx: int, K: Kernels):
         super().__init__()
         self.K = K
+        self.layer_idx = layer_idx
         self.eps = cfg.rms_norm_eps
         self.num_k_heads = cfg.linear_num_key_heads
         self.num_v_heads = cfg.linear_num_value_heads
@@ -41,31 +42,39 @@ class GatedDeltaNet(nn.Module):
         self.norm = Weight(self.head_v_dim)
         self.out_proj = Weight(h, self.value_dim)
 
-    def forward(self, x: torch.Tensor, state: GdnState, is_prefill: bool) -> torch.Tensor:
-        """x [T, hidden]；就地更新 state。"""
+    def forward(
+        self, x: torch.Tensor, segments: list[tuple[int, int]], cache: CacheView, is_prefill: bool
+    ) -> torch.Tensor:
+        """x [total_tokens, hidden]：batch 裡所有 sequence 攤平。就地更新每條 sequence 的 state。
+
+        投影與 gated norm 一次算完全部 token；conv 與 delta rule 逐條 sequence 做（每條有自己的 state）。
+        """
         K = self.K
         T = x.shape[0]
         mixed_qkv = F.linear(x, self.in_proj_qkv.weight)
         z = F.linear(x, self.in_proj_z.weight).reshape(T, self.num_v_heads, self.head_v_dim)
         b = F.linear(x, self.in_proj_b.weight)
         a = F.linear(x, self.in_proj_a.weight)
-
-        mixed_qkv, new_conv = K.causal_conv1d(mixed_qkv, self.conv1d.weight[:, 0, :], state.conv)
-        state.conv.copy_(new_conv)
-        q, k, v = torch.split(mixed_qkv, [self.key_dim, self.key_dim, self.value_dim], dim=-1)
-        q = q.reshape(T, self.num_k_heads, self.head_k_dim)
-        k = k.reshape(T, self.num_k_heads, self.head_k_dim)
-        v = v.reshape(T, self.num_v_heads, self.head_v_dim)
-
         beta = b.sigmoid()
         # A_log、a 轉 fp32 再算（HF 的註解：fp16 下不轉的話 A 可能變成 -inf）
         g = -self.A_log.float().exp() * F.softplus(a.float() + self.dt_bias)
+        conv_w = self.conv1d.weight[:, 0, :]
 
-        if is_prefill:
-            out, new_state = K.gdn_chunk(q, k, v, g, beta, state.recurrent)
-        else:
-            out, new_state = K.gdn_decode_step(q, k, v, g, beta, state.recurrent)
-        state.recurrent.copy_(new_state)
+        outs = []
+        for i, (s, e) in enumerate(segments):
+            state = cache.gdn_state(self.layer_idx, i)
+            n = e - s
+            qkv, new_conv = K.causal_conv1d(mixed_qkv[s:e], conv_w, state.conv)
+            state.conv.copy_(new_conv)
+            q, k, v = torch.split(qkv, [self.key_dim, self.key_dim, self.value_dim], dim=-1)
+            q = q.reshape(n, self.num_k_heads, self.head_k_dim)
+            k = k.reshape(n, self.num_k_heads, self.head_k_dim)
+            v = v.reshape(n, self.num_v_heads, self.head_v_dim)
+            step = K.gdn_chunk if is_prefill else K.gdn_decode_step
+            out, new_state = step(q, k, v, g[s:e], beta[s:e], state.recurrent)
+            state.recurrent.copy_(new_state)
+            outs.append(out)
+        out = torch.cat(outs) if len(outs) > 1 else outs[0]
 
         out = K.rms_norm_gated(
             out.reshape(-1, self.head_v_dim),

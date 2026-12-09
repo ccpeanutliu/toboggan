@@ -10,6 +10,7 @@ from collections.abc import Callable, Sequence
 
 import torch
 
+from engine.cache.contiguous import SequenceCache
 from engine.core.sequence import Batch
 
 
@@ -23,7 +24,7 @@ def greedy(
     on_logits: Callable[[torch.Tensor], None] | None = None,
 ) -> list[int]:
     """on_logits：每一步取 argmax 之前，把該步的 logits（fp32、[vocab]）交給它。layerdiff 用來看分歧點的差距。"""
-    cache = model.new_cache(len(prompt_ids) + max_new_tokens)
+    cache = SequenceCache.for_model(model, len(prompt_ids) + max_new_tokens)
     hidden = model.forward(Batch.single(prompt_ids, 0, True, model.device), cache)
     out: list[int] = []
     pos = len(prompt_ids)
