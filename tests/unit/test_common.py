@@ -160,3 +160,25 @@ def test_prompt_set_is_fixed():
         text = prompt.text or prompt.messages[0]["content"]
         # 每 token 最多算 4.5 個字元，也要超過 QSA 的 2,048 token
         assert len(text) / 4.5 > 2048
+
+
+def test_home_is_expanded_in_paths_that_are_read(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from tools.common.config import load_config
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    cfg_path = tmp_path / "c.toml"
+    cfg_path.write_text(
+        '[run]\ngpu_label = "x"\nwork_dir = "~/w"\nextra_mounts = ["~/m"]\n\n'
+        '[models.a]\npath = "~/model"\nserved_name = "a"\nexpected_sha256_file = "~/s.txt"\n\n'
+        '[models.a.golden]\ntokenizer_path = "~/tok"\n'
+    )
+    cfg = load_config(cfg_path)
+    home = str(Path(tmp_path))
+    model = cfg["models"]["a"]
+    assert cfg["run"]["work_dir"] == f"{home}/w"
+    assert cfg["run"]["extra_mounts"] == [f"{home}/m"]
+    assert model["path"] == f"{home}/model"
+    assert model["expected_sha256_file"] == f"{home}/s.txt"
+    assert model["golden"]["tokenizer_path"] == f"{home}/tok"
