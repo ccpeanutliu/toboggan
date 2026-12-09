@@ -1,0 +1,55 @@
+# llm-engine
+
+只支援指定模型的 LLM inference engine。第一批模型是 Qwen3.8-27B 與 Qwen4-35B-A3B，目標硬體是 A100、H100、H200。對外行為與 vLLM 相容，達標後在這些模型上取代 vLLM。
+
+完整的實作計畫在 Claude Docs：[自製 LLM Inference Engine 實作計畫（Qwen3.8 / Qwen4）](https://claude.ai/artifact/4x4y1HqYuDinzEp8Z8PXg6)。
+
+## 目前進度
+
+M0（基準與缺口實測）的腳本已經寫完，並在 Mac 上用 tiny-config 模型與假 server 驗證過整條流程。**還沒有在任何 GPU 上執行過**，所以 gap report、baseline 數字、真實權重的 golden 都還不存在。
+
+計畫規定 gap report 與 golden 存在之前不寫 engine 程式碼，所以 repo 裡目前只有 `tools/`，沒有 `engine/`。各 milestone 的狀態見 [docs/status.md](docs/status.md)。
+
+## 怎麼開始
+
+```bash
+uv sync
+```
+
+```bash
+make test
+```
+
+```bash
+make lint
+```
+
+測試全部在 CPU 上跑，不需要 GPU，也不會連網路。需要 GPU 的測試之後會標 `@pytest.mark.gpu`，預設不執行。
+
+## 目錄
+
+| 路徑 | 內容 |
+| --- | --- |
+| `tools/golden/` | 用 HF transformers 產生 reference 輸出：每層 hidden state、logits、greedy 輸出 |
+| `tools/bench/` | 固定 workload 的效能基準，可以打 vLLM 也可以打本引擎 |
+| `tools/record/` | 錄下 vLLM 對一組標準 request 的 response，當作相容性 fixture |
+| `tools/accept/` | GPU 環境裡的驗收流程：preflight、逐項執行、產生報告 |
+| `tools/bundle.py` | 產生送進 GPU 環境的程式碼包 |
+| `accept.sh` | 驗收的入口（在環境包的容器裡，或有 Python 3.12 的主機上） |
+| `run-in-env.sh` | GPU 環境裡在主機上執行的入口：把路徑掛好，在環境包的容器裡跑 `accept.sh` |
+| `env/` | 環境包（Docker image）的 Dockerfile 與建置腳本 |
+| `configs/` | 設定檔範例。路徑全部寫在設定檔，程式裡沒有寫死的路徑 |
+| `tests/tiny/` | tiny-config 模型的測試 |
+| `tests/unit/` | 工具與流程的測試 |
+| `tests/support/` | tiny 模型的建立方式、測試用的假 OpenAI server |
+| `reports/` | 從 GPU 環境帶出來的報告 |
+| `docs/` | 狀態、未決問題、執行手冊、開發日誌 |
+
+## 文件
+
+- [docs/m0-runbook.md](docs/m0-runbook.md)：怎麼把 M0 送進 GPU 環境執行、帶出什麼、帶出來之後做什麼。
+- [docs/status.md](docs/status.md)：各 milestone 的狀態與驗收指令。
+- [docs/open-questions.md](docs/open-questions.md)：從 reference 查到的答案，以及還沒有答案的問題。
+- [docs/gap-report.md](docs/gap-report.md)：vLLM 在各 GPU 上的實際狀況。由報告產生，目前還沒有資料。
+- [docs/devlog/](docs/devlog/)：開發日誌。每做完一個部分寫一篇。
+- [AGENTS.md](AGENTS.md)：工作規則。

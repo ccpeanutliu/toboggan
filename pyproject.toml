@@ -1,0 +1,41 @@
+[project]
+name = "llm-engine"
+version = "0.0.0"
+description = "只支援指定模型（Qwen3.8-27B、Qwen4-35B-A3B）的 LLM inference engine"
+requires-python = ">=3.12,<3.13"
+# 依賴全部 pin。升版要單獨一個 PR，並重跑 golden（計畫第 11 節）。
+# 這裡只放能在 macOS arm64 安裝的套件；只支援 Linux + NVIDIA 的套件之後放進 gpu extra。
+dependencies = [
+    "torch==2.15.0",
+    "transformers==5.27.0",
+    "safetensors==0.8.0",
+    "accelerate==1.16.0",
+    "tiktoken==0.14.0",
+    "httpx==0.29.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest==9.2.0",
+    "ruff==0.17.6",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+markers = [
+    "gpu: 需要 NVIDIA GPU 與真實權重，Mac 上不會跑",
+]
+addopts = "-m 'not gpu'"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+# 程式碼的排版交給 ruff format；剩下超過長度的只有字串與中文註解（全形字算兩格），不值得為它們斷行
+ignore = ["E501"]

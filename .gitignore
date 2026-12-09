@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+dist/
+# golden 與錄製時的大檔留在 GPU 環境內，不進 repo
+/golden/
+/work/

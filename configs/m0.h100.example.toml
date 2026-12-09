@@ -1,0 +1,121 @@
+# M0 在 H100 上的設定範例。複製成 configs/m0.h100.toml 後改路徑。
+#
+# H100 這一趟的目的是 baseline：用官方 recipe 的指令跑 vLLM，記錄吞吐量、TTFT、TPOT。
+# 這組數字是 M4「吞吐量達 vLLM 的 70%」的基準，也順便錄相容性 fixture。
+# Golden 預設不在這裡重跑（dtypes 留空）；A100 那一趟已經產生。要在 H100 也產生一份就把 dtypes 填回去。
+#
+# vLLM 的啟動指令來自 2026-12-09 讀到的官方 recipe：
+#   https://recipes.vllm.ai/Qwen/Qwen3.8-27B   （image vllm/vllm-openai:qwen38，需要 vLLM >= 0.17.0）
+#   https://recipes.vllm.ai/Qwen/Qwen4-35B-A3B （image vllm/vllm-openai:qwen4，需要 vLLM >= 0.36.0 nightly）
+# GPU 環境可以跑 Docker（owner 在 2026-12-09 確認），所以 vLLM 用 docker run 啟動，
+# 驗收本身用 ./run-in-env.sh 在環境包的容器裡執行。
+# cmd 裡的 -v 寫的是主機路徑：容器裡的 accept 是透過 /var/run/docker.sock 叫主機的 Docker 啟動 vLLM。
+# --pull=never：image 不在本機時立刻失敗，不去連 registry。
+
+[run]
+gpu_label = "h100"
+work_dir = "/data/llm-engine-work"
+report_dir = "reports"
+
+[preflight]
+require_gpu = true
+hash_weights = true
+
+# ---------------------------------------------------------------- 模型
+
+[models.qwen3_8_27b]
+path = "/models/Qwen3.8-27B"
+served_name = "Qwen/Qwen3.8-27B"
+bench_vocab_max = 200000                # bench 的隨機 token id 上限，避開 248044 以後的特殊 token
+
+[models.qwen3_8_27b.golden]
+dtypes = []
+device_map = "auto"
+cuda_visible_devices = "0,1,2,3"
+trust_remote_code = false
+
+[models.qwen3_8_27b.golden.thinking]    # prompt 的 thinking 模式對應到 chat template 的參數
+default = {}
+off = { enable_thinking = false }
+low = { reasoning_effort = "low" }
+
+[models.qwen3_8_27b.fixtures]
+thinking_off = { enable_thinking = false }
+reasoning_efforts = ["xhigh", "medium", "low"]
+reasoning_efforts_toplevel = ["xhigh", "low"]
+
+[models.qwen4_35b_a3b]
+path = "/models/Qwen4-35B-A3B"
+served_name = "Qwen/Qwen4-35B-A3B"
+bench_vocab_max = 200000
+
+[models.qwen4_35b_a3b.golden]
+dtypes = []
+device_map = "auto"
+cuda_visible_devices = "0,1,2,3"
+trust_remote_code = true                # Qwen4 的 tokenizer 需要（模型 repo 的 README-tokenizer.md）；只用在 golden 工具，不在 serving 路徑
+
+[models.qwen4_35b_a3b.golden.thinking]
+default = {}
+off = { reasoning_effort = "off" }
+low = { reasoning_effort = "low" }
+
+[models.qwen4_35b_a3b.fixtures]
+thinking_off = { reasoning_effort = "off" }
+reasoning_efforts = ["xhigh", "high", "low", "off"]
+reasoning_efforts_toplevel = ["high", "low", "none"]
+
+[models.qwen4_35b_a3b_fp8]              # vLLM recipe 用的 FP8 checkpoint；只給 vLLM 用，不產生 golden
+path = "/models/Qwen4-35B-A3B-FP8"
+served_name = "Qwen/Qwen4-35B-A3B"
+bench_vocab_max = 200000
+
+[models.qwen4_35b_a3b_fp8.fixtures]
+thinking_off = { reasoning_effort = "off" }
+reasoning_efforts = ["xhigh", "high", "low", "off"]
+reasoning_efforts_toplevel = ["high", "low", "none"]
+
+# ---------------------------------------------------------------- vLLM 啟動組合
+
+[[servers]]
+name = "vllm-qwen38-bf16-tp1"           # recipe 的預設指令
+model = "qwen3_8_27b"
+image = "vllm/vllm-openai:qwen38"          # preflight 會確認這個 image 已經在本機
+base_url = "http://127.0.0.1:8000"
+ready_timeout_s = 3600
+meta = { engine = "vllm", weights = "bf16", tp = 1, source = "recipe" }
+steps = ["smoke", "bench", "fixtures"]
+cmd = [
+  "docker", "run", "--rm", "--name", "m0-vllm-qwen38-bf16-tp1", "--pull=never", "--gpus", "device=0", "--ipc=host", "-p", "127.0.0.1:8000:8000",
+  "-v", "/models:/models:ro", "-e", "VLLM_USE_RUST_FRONTEND=1", "-e", "HF_HUB_OFFLINE=1",
+  "vllm/vllm-openai:qwen38", "/models/Qwen3.8-27B",
+  "--served-model-name", "Qwen/Qwen3.8-27B",
+  "--tensor-parallel-size", "1",
+  "--enable-auto-tool-choice", "--tool-call-parser", "qwen3_coder", "--reasoning-parser", "qwen3",
+  "--mm-encoder-tp-mode", "data",
+]
+pre_cmd = ["docker", "rm", "-f", "m0-vllm-qwen38-bf16-tp1"]   # 清掉上一次沒收乾淨的同名 container
+stop_cmd = ["docker", "stop", "m0-vllm-qwen38-bf16-tp1"]
+
+[[servers]]
+name = "vllm-qwen4-fp8-recipe"          # recipe 的指令原樣。H100 是 SM90，recipe 列為支援
+model = "qwen4_35b_a3b_fp8"
+image = "vllm/vllm-openai:qwen4"          # preflight 會確認這個 image 已經在本機
+base_url = "http://127.0.0.1:8000"
+ready_timeout_s = 3600
+meta = { engine = "vllm", weights = "fp8", tp = 1, kv = "nvfp4", mtp = 3, source = "recipe" }
+steps = ["smoke", "bench", "fixtures"]
+cmd = [
+  "docker", "run", "--rm", "--name", "m0-vllm-qwen4-fp8-recipe", "--pull=never", "--gpus", "device=0", "--ipc=host", "-p", "127.0.0.1:8000:8000",
+  "-v", "/models:/models:ro", "-e", "VLLM_USE_RUST_FRONTEND=1", "-e", "HF_HUB_OFFLINE=1",
+  "-e", "VLLM_ENGINE_READY_TIMEOUT_S=3600",
+  "vllm/vllm-openai:qwen4", "/models/Qwen4-35B-A3B-FP8",
+  "--served-model-name", "Qwen/Qwen4-35B-A3B",
+  "--trust-remote-code", "--enable-prefix-caching", "--tensor-parallel-size", "1", "--max-model-len", "auto",
+  "--disable-flashinfer-autotune", "--kv-cache-dtype", "nvfp4", "--attention-config.indexer_kv_dtype", "fp8",
+  "--enable-auto-tool-choice", "--tool-call-parser", "qwen4", "--reasoning-parser", "qwen4",
+  "--speculative-config", '{"method":"mtp","num_speculative_tokens":3,"index_share_for_mtp_iteration":true}',
+]
+pre_cmd = ["docker", "rm", "-f", "m0-vllm-qwen4-fp8-recipe"]   # 清掉上一次沒收乾淨的同名 container
+stop_cmd = ["docker", "stop", "m0-vllm-qwen4-fp8-recipe"]
+

@@ -1,0 +1,4 @@
+# 環境包只需要依賴清單，不放程式碼。其他檔案都不送進 build context。
+*
+!pyproject.toml
+!uv.lock

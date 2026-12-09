@@ -1,0 +1,53 @@
+# 狀態
+
+最後更新：2026-12-09
+
+| Milestone | 狀態 | 說明 |
+| --- | --- | --- |
+| M0 基準與缺口實測 | 腳本完成，等 GPU 執行 | 見下方 |
+| M1 Qwen3.8-27B 單一 sequence 的正確 forward | 未開始 | 計畫規定 M0 的 gap report 與 golden 存在後才能開始 |
+| M2 Engine loop 與雙 cache | 未開始 | |
+| M3 OpenAI-compatible server | 未開始 | |
+| M4 效能 | 未開始 | |
+| M5 Qwen4-35B-A3B | 未開始 | |
+| M6 Prefix caching 與 MTP | 未開始 | |
+| M7 Prod hardening | 未開始 | |
+| M8 選配與演練 | 未開始 | |
+
+## M0
+
+M0 的驗收是四樣東西：`docs/gap-report.md`、golden、`tests/conformance/fixtures/`、baseline 數字表。四樣都要在 GPU 環境執行後才會有。其中 golden 本體留在 GPU 環境內，帶回 repo 的只有它的摘要檔（`reports/golden-summary-*.json`）。目前的狀態：
+
+| 驗收項目 | 腳本 | Mac 上的驗證 | GPU 上的結果 |
+| --- | --- | --- | --- |
+| 在 H100 用 vLLM 跑兩個模型，記錄吞吐量、TTFT、TPOT | `tools/bench`、`configs/m0.h100.example.toml` | 對假 server 跑通 | 未驗證 |
+| 在 A100 用 vLLM 跑兩個模型，記錄能跑與失敗的組合 | `tools/accept`、`configs/m0.a100.example.toml` | 啟動成功、啟動失敗、逾時、port 被佔用、執行中被終止，五種情況都測過 | 未驗證 |
+| 用 HF transformers 產生 golden，bf16 與 fp32 | `tools/golden` | tiny-config 的 Qwen3.8 與 Qwen4 架構，存下來的值和另一條獨立的 HF forward 一致 | 未驗證 |
+| 錄下 vLLM 的 response 與 `/metrics` | `tools/record` | 對假 server 錄完全部案例 | 未驗證 |
+| 打包、preflight、報告 | `tools/bundle.py`、`accept.sh` | 打包後解開，從 bundle 裡執行 `./accept.sh` 通過 | 未驗證 |
+| 環境包與容器內執行 | `env/Dockerfile`、`env/build.sh`、`run-in-env.sh` | 在 Docker Desktop 上對真的 Docker 跑過：linux/amd64 與 linux/arm64 的 image 都建得起來，容器裡的驗收能啟動旁邊的 server 容器並收尾，各種中止方式都測過 | 未驗證（GPU、真的 Linux 主機、真的 vLLM image） |
+
+### 驗收指令
+
+Mac 上的測試：
+
+```bash
+make test
+```
+
+2026-12-09 的結果：`65 passed in 66.17s`。
+
+```bash
+make lint
+```
+
+2026-12-09 的結果：`All checks passed!`、`49 files already formatted`。
+
+GPU 環境的執行方式見 [m0-runbook.md](m0-runbook.md)。
+
+### 下一步
+
+1. Owner 確認 [open-questions.md](open-questions.md) 裡關於 `/var/run/docker.sock`、NVIDIA container toolkit 與主機條件的問題。
+2. 準備環境包（amd64 的版本已經在 2026-12-09 建好一份，放在 `dist/`，不在版本控制裡）與 vLLM 的 image。
+3. Owner 照 runbook 在 A100 與 H100 各跑一趟，把 `reports/` 帶回來。第一趟建議先只跑 preflight 加一個啟動組合。
+4. 依報告產生 gap report、放好 fixture，再決定 M1 的優先順序。
