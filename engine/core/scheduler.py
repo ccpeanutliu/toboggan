@@ -1,0 +1,204 @@
+"""Scheduler：決定每一步跑哪些 sequence（計畫第 5 節：add、schedule、commit）。
+
+規則：
+- 一次只回 prefill 或 decode 其中一種 batch。waiting 裡有能放進來的 sequence 時先做 prefill。
+- Admission control：先向 CacheManager 確認空間（KV block 與 state slot）才讓 sequence 進 running；
+  放不下就留在 waiting，照到達順序，不跳過前面的。確認時多留下一次 decode 要用的 block，
+  避免剛 prefill 完的 sequence 下一步就被搶占（反覆 prefill 又搶占）。
+- Decode 前每條 running sequence 要能再寫一個位置。block 不夠時搶占最後進來的 running sequence
+  （recompute：歸還它的 block 與 slot，放回 waiting 最前面，之後連同已產生的 token 重新 prefill）。
+- 建構時確認 max_model_len 個位置放得進整個 KV pool；add 時確認 prompt 比 max_model_len 短
+  （output 到 max_model_len 就以 "length" 結束）。所以任何一條 sequence 單獨都跑得完，搶占一定能讓
+  剩下的 sequence 繼續前進。
+- 沒有 chunked prefill（M4）。一個 prompt 比 max_num_batched_tokens 長時，單獨成一個 batch。
+
+只看 CacheSpec 換算出來的數字（block 與 slot），不知道模型架構。
+"""
+
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass
+
+from engine.cache.manager import PagedCacheManager
+from engine.core.sequence import Batch, Sequence
+
+
+@dataclass(frozen=True)
+class SchedulerConfig:
+    max_num_seqs: int = 32  # 同時在 running 的 sequence 上限
+    max_num_batched_tokens: int = 8192  # 一個 prefill batch 的 token 上限
+    max_model_len: int = 4096  # prompt 加 output 的位置上限
+
+    def __post_init__(self) -> None:
+        if min(self.max_num_seqs, self.max_num_batched_tokens, self.max_model_len) < 1:
+            raise ValueError("SchedulerConfig 的欄位都必須 >= 1")
+
+
+class Scheduler:
+    def __init__(
+        self,
+        config: SchedulerConfig,
+        cache: PagedCacheManager,
+        eos_token_ids: tuple[int, ...] = (),
+        device=None,
+    ):
+        if cache.blocks_for(config.max_model_len) > cache.num_blocks:
+            raise ValueError(
+                f"KV pool 只有 {cache.num_blocks} 個 block（每個 {cache.block_size} 個位置），"
+                f"放不下一條 max_model_len={config.max_model_len} 的 sequence"
+            )
+        self.config = config
+        self.cache = cache
+        self.eos_token_ids = tuple(eos_token_ids)
+        self.device = device
+        self.waiting: deque[Sequence] = deque()
+        self.running: list[Sequence] = []
+        self.num_preemptions = 0
+
+    # ---- 介面 ----
+
+    def add(self, seq: Sequence) -> None:
+        limit = self.config.max_model_len
+        if seq.num_tokens >= limit:
+            raise ValueError(
+                f"prompt 有 {seq.num_tokens} 個 token，max_model_len 是 {limit}，沒有空間產生 output"
+            )
+        if seq in self.waiting or seq in self.running:
+            raise ValueError(f"sequence {seq.seq_id} 已經在 Scheduler 裡")
+        if (
+            seq.status != "waiting"
+            or seq.num_computed
+            or seq.kv_blocks
+            or seq.state_slot is not None
+        ):
+            raise ValueError(f"sequence {seq.seq_id} 不是新的 sequence")
+        self.waiting.append(seq)
+
+    def schedule(self) -> Batch | None:
+        batch = self._schedule_prefill()
+        if batch is not None:
+            return batch
+        return self._schedule_decode()
+
+    def commit(self, batch: Batch, new_tokens: list[list[int]]) -> list[Sequence]:
+        """forward 與取樣完成後呼叫：更新每條 sequence，回傳這一步結束的 sequence（block 與 slot 已歸還）。"""
+        if len(new_tokens) != len(batch.seqs):
+            raise ValueError(
+                f"batch 有 {len(batch.seqs)} 條 sequence，收到 {len(new_tokens)} 組 token"
+            )
+        starts = batch.positions[batch.cu_seqlens[:-1].long()].tolist()
+        for seq, start in zip(batch.seqs, starts, strict=True):  # 先全部檢查，避免只 commit 一半
+            if seq.finished:
+                continue  # schedule 之後被 abort 的，結果丟掉
+            if seq.status != "running":
+                raise ValueError(
+                    f"sequence {seq.seq_id} 不在 running（{seq.status}），這個 batch 不能 commit"
+                )
+            if start != seq.num_computed:
+                raise ValueError(
+                    f"sequence {seq.seq_id} 已經不在這個 batch 的位置（重複 commit？）"
+                )
+        finished = []
+        for seq, tokens in zip(batch.seqs, new_tokens, strict=True):
+            if seq.finished:
+                continue
+            seq.num_computed = seq.num_tokens
+            for t in tokens:
+                seq.output_ids.append(t)
+                reason = self._stop_reason(seq, t)
+                if reason is not None:
+                    self._finish(seq, reason)
+                    finished.append(seq)
+                    break
+        return finished
+
+    # ---- 其他 ----
+
+    def abort(
+        self, seqs: list[Sequence], reason: str = "abort", error: BaseException | None = None
+    ) -> None:
+        for seq in seqs:
+            if seq.finished:
+                continue
+            if seq in self.waiting:
+                self.waiting.remove(seq)
+            seq.error = error
+            self._finish(seq, reason)
+
+    def has_unfinished(self) -> bool:
+        return bool(self.waiting or self.running)
+
+    def _stop_reason(self, seq: Sequence, token: int) -> str | None:
+        p = seq.sampling
+        if not p.ignore_eos and token in self.eos_token_ids:
+            return "stop"
+        if token in p.stop_token_ids:
+            return "stop"
+        if len(seq.output_ids) >= p.max_tokens or seq.num_tokens >= self.config.max_model_len:
+            return "length"
+        return None
+
+    def _finish(self, seq: Sequence, reason: str) -> None:
+        self.cache.free(seq)
+        if seq in self.running:
+            self.running.remove(seq)
+        seq.status = "finished"
+        seq.finish_reason = reason
+
+    def _next_decode_blocks(self, seq: Sequence) -> int:
+        """running 的 seq 下一次 decode（寫位置 num_tokens - 1）還要幾個 block。"""
+        return max(0, self.cache.blocks_for(seq.num_tokens) - len(seq.kv_blocks))
+
+    def _schedule_prefill(self) -> Batch | None:
+        cfg = self.config
+        cache = self.cache
+        # 新的 sequence 進來後，下一次 decode 不能因為它而需要搶占：
+        # 留下 running 的 sequence 下一步要用的 block，新的 sequence 也要多算它第一次 decode 的位置
+        budget = cache.num_free_blocks - sum(self._next_decode_blocks(r) for r in self.running)
+        picked: list[Sequence] = []
+        tokens = 0
+        while self.waiting and len(self.running) + len(picked) < cfg.max_num_seqs:
+            seq = self.waiting[0]
+            n = seq.num_uncomputed
+            if picked and tokens + n > cfg.max_num_batched_tokens:
+                break
+            need = cache.blocks_for(seq.num_tokens + 1) - len(seq.kv_blocks)
+            if cache.num_free_slots == 0 or need > budget:
+                break
+            cache.allocate(seq, n)
+            budget -= need
+            self.waiting.popleft()
+            picked.append(seq)
+            tokens += n
+        if not picked:
+            return None
+        for seq in picked:
+            seq.status = "running"
+        self.running.extend(picked)
+        return Batch.from_seqs(picked, is_prefill=True, device=self.device)
+
+    def _schedule_decode(self) -> Batch | None:
+        i = 0
+        while i < len(self.running):
+            seq = self.running[i]
+            while not self.cache.can_admit(seq, 1):
+                victim = self.running[-1]
+                self._preempt(victim)
+                if victim is seq:
+                    break
+            else:
+                self.cache.allocate(seq, 1)
+                i += 1
+        if not self.running:
+            return None
+        return Batch.from_seqs(list(self.running), is_prefill=False, device=self.device)
+
+    def _preempt(self, seq: Sequence) -> None:
+        self.cache.free(seq)
+        self.running.remove(seq)
+        seq.num_computed = 0
+        seq.status = "waiting"
+        seq.num_preemptions += 1
+        self.num_preemptions += 1
+        self.waiting.appendleft(seq)

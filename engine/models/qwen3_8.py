@@ -7,7 +7,7 @@
 `Qwen3_5DecoderLayer`、`Qwen3_5MLP`、`Qwen3_5ForCausalLM`。只有文字部分；vision encoder 與 MTP 不在這裡
 （MTP 是 M6）。
 
-邊界規則（計畫第 5 節）：運算只透過 `K.<op>`；不知道 batching 與記憶體配置，只吃 Batch 與 cache。
+邊界規則（計畫第 5 節）：運算只透過 `K.<op>`；不知道 batching 與記憶體配置，只吃 Batch 與 CacheView。
 模組與參數的名稱和 checkpoint 相同（去掉 `model.` 或 `model.language_model.` 前綴），
 `tools/layerdiff` 靠這些模組名稱掛 hook。
 """
@@ -18,8 +18,8 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from engine.cache.contiguous import SequenceCache
 from engine.cache.spec import CacheSpec, StateShape
+from engine.cache.view import CacheView
 from engine.core.sequence import Batch
 from engine.kernels.reference.rope import inv_freq as rope_inv_freq
 from engine.kernels.registry import Kernels
@@ -65,7 +65,7 @@ class DecoderLayer(nn.Module):
         self.layer_idx = layer_idx
         self.is_linear = cfg.layer_types[layer_idx] == "linear_attention"
         if self.is_linear:
-            self.linear_attn = GatedDeltaNet(cfg, K)
+            self.linear_attn = GatedDeltaNet(cfg, layer_idx, K)
         else:
             self.self_attn = GatedAttention(cfg, layer_idx, K)
         self.mlp = MLP(cfg, K)
@@ -75,18 +75,18 @@ class DecoderLayer(nn.Module):
     def forward(
         self,
         x: torch.Tensor,
-        start: int,
+        segments: list[tuple[int, int]],
         cos: torch.Tensor,
         sin: torch.Tensor,
-        cache: SequenceCache,
+        cache: CacheView,
         is_prefill: bool,
     ) -> torch.Tensor:
         residual = x
         h = self.input_layernorm(x)
         if self.is_linear:
-            h = self.linear_attn(h, cache.gdn_state(self.layer_idx), is_prefill)
+            h = self.linear_attn(h, segments, cache, is_prefill)
         else:
-            h = self.self_attn(h, start, cos, sin, cache)
+            h = self.self_attn(h, segments, cos, sin, cache)
         x = residual + h
         residual = x
         return residual + self.mlp(self.post_attention_layernorm(x))
@@ -137,40 +137,52 @@ class Qwen3_8ForCausalLM(nn.Module):
             ],
         )
 
-    def new_cache(self, max_tokens: int) -> SequenceCache:
-        return SequenceCache(self.cache_spec, max_tokens, self.device)
+    def forward(self, batch: Batch, cache: CacheView, all_positions: bool = False) -> torch.Tensor:
+        """回傳每條 sequence 最後位置的 hidden [num_seqs, hidden]（已過 final norm）。
 
-    def forward(
-        self, batch: Batch, cache: SequenceCache, all_positions: bool = False
-    ) -> torch.Tensor:
-        """回傳最後位置的 hidden [1, hidden]（已過 final norm）；all_positions 時回傳 [T, hidden]。"""
-        if batch.num_seqs != 1:
-            raise NotImplementedError("M1 只支援單一 sequence；多條 sequence 的 batch 在 M2 加入")
-        start = int(batch.positions[0])
-        n = batch.input_ids.shape[0]
+        all_positions 時回傳全部位置 [total_tokens, hidden]（layerdiff 用，只能一條 sequence）。
+        """
+        cu = batch.cu_seqlens.tolist()
+        segments = [(cu[i], cu[i + 1]) for i in range(batch.num_seqs)]
+        if all_positions and len(segments) != 1:
+            raise ValueError("all_positions 只能用在單一 sequence")
         if cache.broken:
             raise ValueError("這個 cache 在之前的 forward 中途失敗過，state 不完整，不能再用")
-        if start != cache.num_tokens:
-            # GDN 的 state 只能往前走，不能回到之前的位置（回滾要用 M2 的 snapshot_state）
+        if len(cache.starts) != len(segments):
             raise ValueError(
-                f"batch 從位置 {start} 開始，但 cache 已經有 {cache.num_tokens} 個位置"
+                f"batch 有 {len(segments)} 條 sequence，cache 有 {len(cache.starts)} 條"
             )
-        if start + n > cache.max_tokens:
-            raise ValueError(
-                f"cache 只能放 {cache.max_tokens} 個位置，這個 batch 要寫到第 {start + n} 個"
-            )
+        positions = batch.positions.tolist()
+        for i, (a, b) in enumerate(segments):
+            n, start = b - a, cache.starts[i]
+            if n < 1:
+                raise ValueError(f"第 {i} 條 sequence 沒有 token")
+            if not batch.is_prefill and n != 1:
+                raise ValueError(
+                    f"decode batch 每條 sequence 只能有 1 個 token，第 {i} 條有 {n} 個"
+                )
+            if positions[a] != start or positions[b - 1] != start + n - 1:
+                # GDN 的 state 只能往前走，不能回到之前的位置（回滾要用 CacheManager.restore_state）
+                raise ValueError(
+                    f"第 {i} 條 sequence 從位置 {positions[a]} 開始，但 cache 已經有 {start} 個位置"
+                )
+            if start + n > cache.capacity(i):
+                raise ValueError(
+                    f"第 {i} 條 sequence 的 cache 只能放 {cache.capacity(i)} 個位置，"
+                    f"這個 batch 要寫到第 {start + n} 個"
+                )
         try:
             x = self.embed_tokens(batch.input_ids)
             cos, sin = self.K.rope_cos_sin(batch.positions, self.inv_freq, x.dtype)
             for layer in self.layers:
-                x = layer(x, start, cos, sin, cache, batch.is_prefill)
+                x = layer(x, segments, cos, sin, cache, batch.is_prefill)
         except BaseException:
             # 前面幾層的 GDN state 已經就地更新了，重試會把同一段 token 套用兩次
             cache.broken = True
             raise
-        cache.advance(start + n)
+        cache.forward_done([b - a for a, b in segments])
         if not all_positions:
-            x = x[-1:]
+            x = x[[b - 1 for _, b in segments]]
         return self.norm(x)
 
     @property

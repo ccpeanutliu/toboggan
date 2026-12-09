@@ -1,28 +1,17 @@
-"""M1 用的單一 sequence cache：KV 用預先配置的連續 buffer，GDN state 每層一份。
+"""單一 sequence 的連續 cache：KV 用預先配置的連續 buffer，GDN state 每層一份。
 
-M2 會換成 paged KV pool 加 state slot pool（CacheManager）。這裡刻意只做 model file 需要的兩個動作，
-讓之後替換時 model file 不用改：
-  - `append_kv(layer, start, k, v)`：寫入位置 start 起的 k、v，回傳位置 0 到最後一個寫入位置的全部 k、v
-  - `gdn_state(layer)`：拿到這一層的 conv state 與 recurrent state，由 model 就地更新
+M1 的工具（greedy、layerdiff）和測試用它；engine loop 用 `engine.cache.manager` 的 paged pool。
+兩者實作同一個 CacheView 介面，測試裡互相對照。
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-
 import torch
 
 from engine.cache.spec import CacheSpec
+from engine.cache.view import CacheFullError, GdnState
 
-
-@dataclass
-class GdnState:
-    conv: torch.Tensor  # [conv_dim, kernel_size - 1]
-    recurrent: torch.Tensor  # [num_v_heads, k_head_dim, v_head_dim]，fp32
-
-
-class CacheFullError(RuntimeError):
-    pass
+__all__ = ["CacheFullError", "GdnState", "SequenceCache"]
 
 
 class SequenceCache:
@@ -47,21 +36,40 @@ class SequenceCache:
         # forward 中途失敗時設成 True：GDN state 可能只更新了一部分，這個 cache 不能再用
         self.broken = False
 
+    @classmethod
+    def for_model(cls, model, max_tokens: int) -> SequenceCache:
+        """依 model 的 cache_spec，在 model 所在的 device 上配一個能放 max_tokens 個位置的 cache。"""
+        return cls(model.cache_spec, max_tokens, model.device)
+
+    @property
+    def starts(self) -> list[int]:
+        return [self.num_tokens]
+
+    def capacity(self, i: int) -> int:
+        self._check(i)
+        return self.max_tokens
+
     def append_kv(
-        self, layer: int, start: int, k: torch.Tensor, v: torch.Tensor
+        self, layer: int, i: int, k: torch.Tensor, v: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor]:
+        self._check(i)
+        start = self.num_tokens
         end = start + k.shape[0]
         if end > self.max_tokens:
             raise CacheFullError(f"cache 只能放 {self.max_tokens} 個位置，要寫到第 {end} 個")
-        if start > self.num_tokens:
-            raise ValueError(f"位置 {start} 之前還有沒寫入的位置（目前 {self.num_tokens} 個）")
         self._k[layer][start:end] = k
         self._v[layer][start:end] = v
         return self._k[layer][:end], self._v[layer][:end]
 
-    def gdn_state(self, layer: int) -> GdnState:
+    def gdn_state(self, layer: int, i: int) -> GdnState:
+        self._check(i)
         return self._state[layer]
 
-    def advance(self, end: int) -> None:
-        """一次 forward 結束後由 model 呼叫：位置 0 .. end-1 都已經寫入。"""
-        self.num_tokens = max(self.num_tokens, end)
+    def forward_done(self, num_new: list[int]) -> None:
+        """forward 成功後由 model 呼叫，記下新寫入的位置數。"""
+        self.num_tokens += num_new[0]
+
+    @staticmethod
+    def _check(i: int) -> None:
+        if i != 0:
+            raise ValueError("SequenceCache 只有一條 sequence")

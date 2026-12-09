@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | M0 基準與缺口實測 | 腳本完成，等 GPU 執行 | 見下方 |
 | M1 Qwen3.8-27B 單一 sequence 的正確 forward | 進行中（替身模型） | owner 決定先對 Qwen3.5-0.8B 的 golden 開發（見 AGENTS.md）；27B 與 GPU 上的驗收還沒做 |
-| M2 Engine loop 與雙 cache | 未開始 | |
+| M2 Engine loop 與雙 cache | 進行中（Mac 上的驗收已通過） | 邏輯與不變性在 CPU 上驗證完；GPU 上的驗收未驗證 |
 | M3 OpenAI-compatible server | 未開始 | |
 | M4 效能 | 未開始 | |
 | M5 Qwen4-35B-A3B | 未開始 | |
@@ -26,6 +26,18 @@
 | tiny-config 在 fp32 下誤差 < 1e-5 | 通過，`tests/tiny/test_engine.py` |
 | 真實權重逐層誤差達標、greedy 256 token 與 HF 一致 | 替身模型：見最新的開發日誌。Qwen3.8-27B：未驗證（需要 GPU） |
 | A100 與 H100 都通過 | 未驗證 |
+
+## M2
+
+| 驗收項目（計畫 M2） | 狀態 |
+| --- | --- |
+| Sequence、Scheduler（prefill 與 decode 分批）、Sampler、engine loop | 完成，`engine/core/` |
+| CacheManager：paged KV pool、state slot pool、snapshot_state 與 restore_state | 完成，`engine/cache/manager.py` |
+| Admission control：空間不足時 sequence 留在 waiting，不能 OOM | 完成；pool 小到會搶占的情況也測過 |
+| 混合長度的 N 條 sequence 一起跑，greedy 輸出與逐條單獨跑相同 | tiny-config 通過（`tests/tiny/test_engine_loop.py`，含搶占）。替身模型 Qwen3.5-0.8B 真實權重 fp32 與 bf16 各 18 個 prompt、64 個 token 都相同（`tools/m2_invariance.py`）。GPU 上：未驗證 |
+| 跑完 1 萬個 request 後兩個 pool 回到初始狀態 | tiny-config 通過（含搶占、abort、各種結束原因） |
+
+## M0
 
 
 M0 的驗收是四樣東西：`docs/gap-report.md`、golden、`tests/conformance/fixtures/`、baseline 數字表。四樣都要在 GPU 環境執行後才會有。其中 golden 本體留在 GPU 環境內，帶回 repo 的只有它的摘要檔（`reports/golden-summary-*.json`）。目前的狀態：
@@ -47,13 +59,13 @@ Mac 上的測試：
 make test
 ```
 
-2026-12-09 加入 M1 之後的結果：`127 passed in 102.62s`（M0 結束時是 65 passed）。
+2026-12-09 加入 M2 之後的結果：`159 passed`（M0 結束時 65 passed，M1 結束時 127 passed）。
 
 ```bash
 make lint
 ```
 
-2026-12-09 的結果：`All checks passed!`、`85 files already formatted`。
+2026-12-09 的結果：`All checks passed!`、`96 files already formatted`。
 
 GPU 環境的執行方式見 [m0-runbook.md](m0-runbook.md)。
 

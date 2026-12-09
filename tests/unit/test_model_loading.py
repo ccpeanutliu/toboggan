@@ -8,6 +8,7 @@ import pytest
 import torch
 from safetensors.torch import load_file, save_file
 
+from engine.cache.contiguous import SequenceCache
 from engine.loader.safetensors import LoadError, load_qwen3_8, map_name
 from engine.models.config import ModelConfigError, Qwen3_8Config
 from tests.support.tiny import qwen3_8_text_config
@@ -147,7 +148,7 @@ def test_a_failed_forward_poisons_the_cache(tiny_qwen3_8, monkeypatch):
     from engine.core.sequence import Batch
 
     model, _ = load_qwen3_8(tiny_qwen3_8, torch.float32)
-    cache = model.new_cache(8)
+    cache = SequenceCache.for_model(model, 8)
     with pytest.raises(ValueError, match="只能放"):
         model.forward(Batch.single(list(range(9)), 0, True), cache)
     assert not cache.broken  # 事前檢查擋下來的，state 沒被動過

@@ -1,0 +1,110 @@
+"""Engine loop：Scheduler 組 batch → model forward → Sampler → Scheduler.commit（計畫第 4 節）。
+
+單一 thread、同步執行。M3 的 server 會在另一條 thread 呼叫 `step()`，API 用 asyncio。
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+
+import torch
+
+from engine.cache.manager import PagedCacheManager
+from engine.core.sampler import Sampler
+from engine.core.scheduler import Scheduler, SchedulerConfig
+from engine.core.sequence import SamplingParams, Sequence
+
+log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class EngineConfig:
+    num_kv_blocks: int
+    block_size: int = 16
+    num_state_slots: int | None = None  # 預設等於 max_num_seqs
+    scheduler: SchedulerConfig = field(default_factory=SchedulerConfig)
+    seed: int | None = None  # 沒有 seed 的 request 共用的亂數來源
+
+    @property
+    def slots(self) -> int:
+        return self.scheduler.max_num_seqs if self.num_state_slots is None else self.num_state_slots
+
+
+class LLMEngine:
+    def __init__(self, model, config: EngineConfig):
+        self.model = model
+        self.config = config
+        self.cache = PagedCacheManager(
+            model.cache_spec,
+            num_blocks=config.num_kv_blocks,
+            block_size=config.block_size,
+            num_slots=config.slots,
+            device=model.device,
+        )
+        self.scheduler = Scheduler(
+            config.scheduler,
+            self.cache,
+            eos_token_ids=tuple(model.cfg.eos_token_ids),
+            device=model.device,
+        )
+        self.sampler = Sampler(seed=config.seed, device=model.device)
+        self.num_steps = 0
+        self.last_step_ran = False
+
+    def add_request(self, prompt_ids: list[int], params: SamplingParams | None = None) -> Sequence:
+        seq = Sequence(prompt_ids, params or SamplingParams())
+        vocab = self.model.cfg.vocab_size
+        if min(seq.prompt_ids) < 0 or max(seq.prompt_ids) >= vocab:
+            raise ValueError(f"prompt 有超出詞表（0..{vocab - 1}）的 token id")
+        if seq.sampling.seed is not None:
+            seq.generator = torch.Generator(device=self.model.device).manual_seed(seq.sampling.seed)
+        self.scheduler.add(seq)
+        return seq
+
+    def abort(self, seq: Sequence) -> None:
+        self.scheduler.abort([seq], "abort")
+
+    def has_unfinished(self) -> bool:
+        return self.scheduler.has_unfinished()
+
+    @torch.inference_mode()
+    def step(self) -> list[Sequence]:
+        """跑一步，回傳這一步結束的 sequence。
+
+        forward 或取樣出錯時，這個 batch 的 sequence 都以 finish_reason="error" 結束（它們的 GDN state 可能
+        只更新了一部分），其他 sequence 不受影響。
+        """
+        batch = self.scheduler.schedule()
+        self.last_step_ran = batch is not None
+        if batch is None:
+            return []
+        self.num_steps += 1
+        try:
+            hidden = self.model.forward(batch, self.cache.view(batch))
+            logits = self.model.logits(hidden).float()
+            tokens = self.sampler(logits, batch.seqs)
+        except BaseException as exc:
+            # 中斷（KeyboardInterrupt、取消）也一樣：GDN state 已經部分更新，這些 sequence 不能再跑
+            log.exception(
+                "step %d 失敗，結束這個 batch 的 %d 條 sequence", self.num_steps, len(batch.seqs)
+            )
+            self.scheduler.abort(batch.seqs, "error", exc)
+            if not isinstance(exc, Exception):
+                raise
+            return list(batch.seqs)
+        return self.scheduler.commit(batch, [[t] for t in tokens])
+
+    def generate(
+        self, prompts: list[list[int]], params: SamplingParams | list[SamplingParams] | None = None
+    ) -> list[Sequence]:
+        """一次加入全部 prompt，跑到全部結束，照輸入順序回傳。"""
+        if not isinstance(params, list):
+            params = [params or SamplingParams()] * len(prompts)
+        seqs = [self.add_request(p, sp) for p, sp in zip(prompts, params, strict=True)]
+        while self.has_unfinished():
+            self.step()
+            if not self.last_step_ran:
+                # 有 sequence 沒結束卻排不出 batch：只會發生在 cache 被 engine 以外的人佔走時
+                raise RuntimeError("還有 sequence 沒結束，但 Scheduler 排不出 batch")
+        return seqs

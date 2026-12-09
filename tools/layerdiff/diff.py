@@ -25,6 +25,7 @@ from pathlib import Path
 import torch
 from safetensors.torch import load_file
 
+from engine.cache.contiguous import SequenceCache
 from engine.core.greedy import greedy
 from engine.core.sequence import Batch
 
@@ -141,15 +142,19 @@ def _top1(model, final: torch.Tensor, chunk: int = 256) -> torch.Tensor:
     return torch.cat(out).to(torch.int64)
 
 
-def check_frontend(tokenizer, prompt, thinking: dict, golden_ids: list[int]) -> dict:
+def encode_prompt(tokenizer, prompt, thinking: dict) -> list[int]:
+    """用 engine 的 frontend 把固定 prompt 轉成 token id（raw 直接 encode，chat 套 chat template）。"""
     if prompt.kind == "raw":
-        ids = tokenizer.encode(prompt.text)
-    else:
-        if prompt.thinking not in thinking:
-            raise GoldenMismatch(f"設定檔的 golden.thinking 缺少 {prompt.thinking!r}")
-        ids = tokenizer.apply_chat_template(
-            prompt.messages, tools=prompt.tools, **thinking[prompt.thinking]
-        )
+        return tokenizer.encode(prompt.text)
+    if prompt.thinking not in thinking:
+        raise GoldenMismatch(f"設定檔的 golden.thinking 缺少 {prompt.thinking!r}")
+    return tokenizer.apply_chat_template(
+        prompt.messages, tools=prompt.tools, **thinking[prompt.thinking]
+    )
+
+
+def check_frontend(tokenizer, prompt, thinking: dict, golden_ids: list[int]) -> dict:
+    ids = encode_prompt(tokenizer, prompt, thinking)
     first = next((i for i, (a, b) in enumerate(zip(ids, golden_ids, strict=False)) if a != b), None)
     if first is None and len(ids) != len(golden_ids):
         first = min(len(ids), len(golden_ids))
@@ -182,7 +187,7 @@ def diff_prompt(
 
     capture = Capture(model)
     try:
-        cache = model.new_cache(len(ids))
+        cache = SequenceCache.for_model(model, len(ids))
         final = model.forward(Batch.single(ids, 0, True, model.device), cache, all_positions=True)
     finally:
         capture.close()

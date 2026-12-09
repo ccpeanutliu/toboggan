@@ -14,7 +14,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from engine.cache.contiguous import SequenceCache
+from engine.cache.view import CacheView
 from engine.kernels.registry import Kernels
 from engine.models.config import Qwen3_8Config
 from engine.models.layers.common import Weight
@@ -41,12 +41,15 @@ class GatedAttention(nn.Module):
     def forward(
         self,
         x: torch.Tensor,
-        start: int,
+        segments: list[tuple[int, int]],
         cos: torch.Tensor,
         sin: torch.Tensor,
-        cache: SequenceCache,
+        cache: CacheView,
     ) -> torch.Tensor:
-        """x [T, hidden]，是位置 start .. start+T-1。"""
+        """x [total_tokens, hidden]：batch 裡所有 sequence 攤平；segments[i] 是第 i 條在 x 裡的範圍。
+
+        投影一次算完全部 token；attention 逐條 sequence 做（每條讀自己的 KV）。
+        """
         K = self.K
         T = x.shape[0]
         q, gate = torch.chunk(
@@ -62,7 +65,10 @@ class GatedAttention(nn.Module):
         v = F.linear(x, self.v_proj.weight).view(T, self.num_kv_heads, self.head_dim)
         q, k = K.apply_rope(q, k, cos, sin)
 
-        k_all, v_all = cache.append_kv(self.layer_idx, start, k, v)
-        out = K.attention(q, k_all, v_all, self.scale, start)
+        outs = []
+        for i, (a, b) in enumerate(segments):
+            k_all, v_all = cache.append_kv(self.layer_idx, i, k[a:b], v[a:b])
+            outs.append(K.attention(q[a:b], k_all, v_all, self.scale, cache.starts[i]))
+        out = torch.cat(outs) if len(outs) > 1 else outs[0]
         out = out.reshape(T, -1) * torch.sigmoid(gate)
         return F.linear(out, self.o_proj.weight)
