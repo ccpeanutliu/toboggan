@@ -113,6 +113,7 @@ class Qwen3_8Config:
     partial_rotary_factor: float
     tie_word_embeddings: bool
     eos_token_ids: tuple[int, ...]
+    max_position_embeddings: int | None = None  # 不影響計算；server 拿來當 max_model_len 的預設值
 
     @property
     def linear_key_dim(self) -> int:
@@ -221,6 +222,7 @@ class Qwen3_8Config:
             partial_rotary_factor=partial,
             tie_word_embeddings=tie,
             eos_token_ids=eos_ids,
+            max_position_embeddings=text.get("max_position_embeddings"),
         )
         if cfg.num_attention_heads % cfg.num_key_value_heads:
             raise ModelConfigError("num_attention_heads 不是 num_key_value_heads 的倍數")

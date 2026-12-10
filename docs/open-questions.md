@@ -83,13 +83,27 @@
 
 ### 會影響 M3 與 M4
 
-- [ ] **Runtime 要不要保留 transformers。** M1 的 frontend 直接用 transformers 的 tokenizer 與 `apply_chat_template`，保證 token id 和 golden 相同（HF 的 chat template 還會處理使用者文字裡的控制 token，自己重寫容易出錯）。代價是 serving 的 process 要 import transformers。M3 寫 server 時決定要不要換掉。Qwen4 的 tokenizer 需要 `trust_remote_code`，和計畫第 10 節「serving 不執行 hub 的程式碼」衝突，M5 前要有解法。
+- [ ] **Runtime 要不要保留 transformers。**（M3：先保留。server 用同一個 frontend，detokenize 用 tokenizers 的 `DecodeStream`；Qwen4 的部分仍未解）M1 的 frontend 直接用 transformers 的 tokenizer 與 `apply_chat_template`，保證 token id 和 golden 相同（HF 的 chat template 還會處理使用者文字裡的控制 token，自己重寫容易出錯）。代價是 serving 的 process 要 import transformers。M3 寫 server 時決定要不要換掉。Qwen4 的 tokenizer 需要 `trust_remote_code`，和計畫第 10 節「serving 不執行 hub 的程式碼」衝突，M5 前要有解法。
 
-- [ ] **Bench 用了兩個不在計畫第 9 節的東西**：`/v1/completions` 的 token id 陣列 prompt，以及 vLLM 的擴充欄位 `ignore_eos`。本引擎要和 vLLM 用同一組 request 比效能的話，M3 要支援這兩樣，或者 bench 要換做法。vLLM 接不接受這兩樣，fixture 的 `completions_token_ids` 與 `completions_ignore_eos` 會錄到。
+- [x] **Bench 用了兩個不在計畫第 9 節的東西**（M3 兩樣都支援了：`/v1/completions` 接受單一的 token id 陣列 prompt 與 `ignore_eos`；vLLM 的實際反應仍以 fixture 為準）：`/v1/completions` 的 token id 陣列 prompt，以及 vLLM 的擴充欄位 `ignore_eos`。本引擎要和 vLLM 用同一組 request 比效能的話，M3 要支援這兩樣，或者 bench 要換做法。vLLM 接不接受這兩樣，fixture 的 `completions_token_ids` 與 `completions_ignore_eos` 會錄到。
 - [ ] **Qwen4 怎麼關 thinking。** Model card 說在 `chat_template_kwargs` 設 `reasoning_effort: "off"`；vLLM 的 recipe 說在 request 頂層設 `reasoning_effort`，而且關閉要用 `"none"`，不是 `"off"`。兩種寫法 fixture 都會錄。
-- [ ] **Reasoning 的欄位名稱。** Model card 的範例讀的是 `delta.reasoning_content`。vLLM 實際回的欄位名稱以 fixture 為準。歷史訊息裡要用哪個欄位名把 reasoning 傳回去也不確定，所以 `preserve_thinking` 錄了 `reasoning_content` 與 `reasoning` 兩種寫法，比較兩筆的 `usage.prompt_tokens` 就知道 server 認哪一個。
+- [ ] **Reasoning 的欄位名稱。**（M3 從 vLLM v0.35.0 原始碼查到：response 用 `reasoning`；歷史訊息兩個欄位名都接受，vLLM 會兩個都設給 chat template。本引擎照做，fixture 回來後再確認。）Model card 的範例讀的是 `delta.reasoning_content`。vLLM 實際回的欄位名稱以 fixture 為準。歷史訊息裡要用哪個欄位名把 reasoning 傳回去也不確定，所以 `preserve_thinking` 錄了 `reasoning_content` 與 `reasoning` 兩種寫法，比較兩筆的 `usage.prompt_tokens` 就知道 server 認哪一個。
 - [ ] **Bench 不帶 `seed`。** 我記得 vLLM 對帶 seed 的 request 要逐筆取樣，高並發時會變慢，baseline 會被壓低，所以 bench 的 request 不帶 seed。這個行為沒有查證；代價是同一組 request 每次生成的內容不同。輸入的 prompt 仍然是固定的。
 - [ ] **輸出是空字串的 chunk 怎麼算。** Bench 把每個帶 `choices` 的 chunk 都算成一次輸出，不管 `text` 是不是空的，因為隨機輸入加 `ignore_eos` 時模型常吐特殊 token。vLLM 實際上會不會送空字串的 chunk 沒有查證；結果裡的 `empty_text_chunks` 會顯示有多少。
-- [ ] **vLLM 對不支援的欄位怎麼回。** 計畫要求本引擎回 400。vLLM 的行為由 fixture 的 `err_unknown_field` 決定；兩者不同的話，gateway 整合測試可能會踩到。
+- [ ] **vLLM 對不支援的欄位怎麼回。** 計畫要求本引擎回 400。M3 從原始碼查到 vLLM v0.35.0 **靜默忽略**（`OpenAIBaseModel` 是 `extra="allow"`，只寫 DEBUG log）。本引擎照計畫回 400，但值等於 OpenAI 預設值的欄位（`n=1`、`frequency_penalty=0`…）照常接受，因為不改變結果。**需要 owner 確認**：gateway 或 client SDK 會不會送本引擎不支援、但 vLLM 會忽略的欄位；會的話這些 request 在本引擎會變成 400。
 - [ ] **Baseline 的數字不能和 vLLM 文章比。** 文章沒有寫 benchmark 工具、request 數與資料集，所以 `tools/bench/workloads.py` 的定義是本專案自己訂的。
 - [ ] **bf16 的 greedy 可能本來就不穩。** Tiny-config 的 Qwen4 在 bf16 下，HF 自己的兩條路徑（帶 cache 的逐步解碼與整段 forward）有一個 token 不一致，那一步的 top-1 與 top-2 logit 完全相同。隨機權重的 logits 很平，真實權重應該好很多，但「greedy 256 token 完全一致」這條標準在 bf16 上需要看真實數字。Golden 會記錄每個 prompt 的最小 margin。
+
+### M3 新增
+
+- [ ] **Sampling 預設值。** 計畫第 9 節的表分 thinking 與 non-thinking 兩組，並說「實作時讀 generation_config.json」。vLLM 只讀 `generation_config.json`（`--generation-config auto`），不分模式；檔案沒有時用 OpenAI 預設值（temperature 1.0、top_p 1.0、top_k 0）。本引擎照 vLLM 做，切換時行為才相同。Qwen3.5-0.8B 沒有這個檔案。27B 的 `generation_config.json` 裡是哪一組、要不要依 thinking 換預設值，**需要 owner 決定**。
+- [ ] **停止 token。** 本引擎在模型 config 的 `eos_token_id`（Qwen3.5 是 `<|endoftext|>`）之外也停在 tokenizer 的 eos（`<|im_end|>`），不然 chat 不會結束。vLLM 把 tokenizer 的 eos 當 eos，`generation_config.json` 的 eos 放進 `stop_token_ids`；後者結束時 `stop_reason` 是 token id，本引擎是 null。fixture 回來後確認。
+- [ ] **串流 tool call 的切法。** vLLM 先送函式名，再逐段送 arguments；本引擎在 `</function>` 時整個送一次（vLLM 在沒送過 header 時也送這種合併的 delta）。拼起來的結果相同，但 client 如果依賴逐段的 arguments（例如即時顯示），會看到差別。
+- [ ] **串流時 tool call 之後的文字。** 讀 `parser_engine.py:905-990` 的結果：vLLM 串流時，tool call 之後的文字先暫存，下一個沒有 tool 事件的 delta 會把它送出；非串流則丟掉。本引擎兩種都丟掉。Qwen 在 `</tool_call>` 之後通常直接 `<|im_end|>`，實際很少遇到。fixture 回來後確認。
+- [ ] **有 tool parser、但 request 沒帶 tools 時。** 本引擎不解析 tool 標記，標記留在 content。code review 指出 vLLM 可能仍會解析並拿掉標記（沒帶 tools 時 tool_choice 被補成 `"none"`，`_check_skip_tool_parsing` 只在有 tools 時才 suppress），但 serving 層是否真的走 parser 沒有查完。M0 的 fixture 沒有錄這個情況，要在 GPU 環境另外對 vLLM 實測。
+- [ ] **`chat_template_kwargs` 裡 HF `apply_chat_template` 自己的參數**（`tokenize`、`return_tensors`、`truncation`、`max_length`、`tools`、`add_generation_prompt` 等）本引擎直接拿掉，`chat_template` 回 400（vLLM 沒開 `--trust-request-chat-template` 時也拒絕，`online_renderer.py:773-791`）。vLLM 的 `resolve_chat_template_kwargs` 實際留哪些、丟哪些不在下載的原始碼裡，沒有逐一確認。
+- [ ] **CLI 預設值和 vLLM 不同的地方。** `--max-num-queued-reqs` 預設 512（vLLM 是不限，所以 vLLM 高負載時排隊、本引擎回 503；計畫要求 503，所以保留上限）。`--max-num-seqs` 預設 32（vLLM 依硬體決定，H100 上大很多；M4 調）。`--host` 沒給時聽 `0.0.0.0`，只有 IPv4（vLLM 用 dual-stack）。照抄 vLLM 部署指令時要注意這三個。
+- [ ] **chat template、tokenize 與 detokenize 在 event loop 的 thread 上同步執行。** 長 prompt 會讓同時在跑的串流卡一下（vLLM 放到 thread pool）。M4 處理。
+- [ ] **串流格式有幾處是讀原始碼推出來的。** role chunk、finish chunk 的欄位（`prompt_token_ids`、`kv_transfer_params`、`weight_versions` 等 null 欄位）、usage chunk 只在 `include_usage` 時出現、`system_fingerprint` 的位置。`tests/conformance/` 的 harness 會在 fixture 回來後逐項比對。
+- [ ] **`--enable-prefix-caching` 會讓啟動失敗。** vLLM 預設開；本引擎在 M6 之前收到這個 flag 就報錯，而不是靜默不做。部署指令要拿掉它或改成 `--no-enable-prefix-caching`。
+- [ ] **Gateway 整合測試放在哪個 repo？Coding agent 能不能執行？**（計畫的 owner 問題）M3 驗收的第二項需要它；本 repo 沒有 gateway。

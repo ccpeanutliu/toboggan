@@ -1,13 +1,13 @@
 # 狀態
 
-最後更新：2026-12-09
+最後更新：2026-12-10
 
 | Milestone | 狀態 | 說明 |
 | --- | --- | --- |
 | M0 基準與缺口實測 | 腳本完成，等 GPU 執行 | 見下方 |
-| M1 Qwen3.8-27B 單一 sequence 的正確 forward | 進行中（替身模型） | owner 決定先對 Qwen3.5-0.8B 的 golden 開發（見 AGENTS.md）；27B 與 GPU 上的驗收還沒做 |
+| M1 Qwen3.8-27B 單一 sequence 的正確 forward | 進行中（替身模型已通過） | 替身模型 Qwen3.5-0.8B 在 CPU 上 fp32 與 bf16 各 20/20 通過；27B 與 GPU 上的驗收還沒做 |
 | M2 Engine loop 與雙 cache | 進行中（Mac 上的驗收已通過） | 邏輯與不變性在 CPU 上驗證完；GPU 上的驗收未驗證 |
-| M3 OpenAI-compatible server | 未開始 | |
+| M3 OpenAI-compatible server | 進行中（Mac 上的實作與測試完成） | 驗收的兩項（fixture 比對、gateway 整合測試）要等 GPU 環境的 fixture 與 owner 的回答 |
 | M4 效能 | 未開始 | |
 | M5 Qwen4-35B-A3B | 未開始 | |
 | M6 Prefix caching 與 MTP | 未開始 | |
@@ -24,7 +24,7 @@
 | Reference kernel：attention、GDN 單步與 chunk、RMSNorm、partial RoPE、gated attention 的 gate | 完成，`engine/kernels/reference/`，對 HF 原始函式的測試在 `tests/unit/test_kernels.py` |
 | `tools/layerdiff` | 完成 |
 | tiny-config 在 fp32 下誤差 < 1e-5 | 通過，`tests/tiny/test_engine.py` |
-| 真實權重逐層誤差達標、greedy 256 token 與 HF 一致 | 替身模型：見最新的開發日誌。Qwen3.8-27B：未驗證（需要 GPU） |
+| 真實權重逐層誤差達標、greedy 256 token 與 HF 一致 | 替身模型 Qwen3.5-0.8B（CPU）：bf16 20/20，誤差全是 0（和 HF 逐位元相同）；fp32 20/20，逐層最大 1.77e-5（門檻依實測訂為 5e-5，依據見 M1 開發日誌）；greedy 全部一致。Qwen3.8-27B：未驗證（需要 GPU） |
 | A100 與 H100 都通過 | 未驗證 |
 
 ## M2
@@ -36,6 +36,21 @@
 | Admission control：空間不足時 sequence 留在 waiting，不能 OOM | 完成；pool 小到會搶占的情況也測過 |
 | 混合長度的 N 條 sequence 一起跑，greedy 輸出與逐條單獨跑相同 | tiny-config 通過（`tests/tiny/test_engine_loop.py`，含搶占）。替身模型 Qwen3.5-0.8B 真實權重 fp32 與 bf16 各 18 個 prompt、64 個 token 都相同（`tools/m2_invariance.py`）。GPU 上：未驗證 |
 | 跑完 1 萬個 request 後兩個 pool 回到初始狀態 | tiny-config 通過（含搶占、abort、各種結束原因） |
+
+## M3
+
+| 驗收項目（計畫 M3） | 狀態 |
+| --- | --- |
+| `/v1/chat/completions`（串流與非串流）、`/v1/completions`、`/v1/models`、`/health`、`/metrics` | 完成，`engine/server/` |
+| reasoning 與 tool parser 對齊 vLLM 的 `qwen3` 與 `qwen3_coder` | 完成。行為從 vLLM v0.35.0 原始碼查證；串流的切法有一處簡化（open-questions） |
+| `chat_template_kwargs`：enable_thinking、reasoning_effort、preserve_thinking | 完成 |
+| 不支援的欄位回 400 並指出欄位；`tool_choice` 只支援 auto 與 none | 完成 |
+| sampling 預設值從 `generation_config.json` 讀 | 完成（照 vLLM，不分 thinking 模式；計畫的表要 owner 決定，見 open-questions） |
+| CLI 是 vLLM flag 的子集，不支援的在啟動時報錯 | 完成 |
+| metrics 用 `vllm:` 前綴；503、斷線取消、每個 request 一行 log、readiness | 完成。斷線後 cache 回到 idle 用真的 socket 測過 |
+| M0 的 fixture 通過 schema 比對 | harness 完成（`tests/conformance/`），等 fixture |
+| gateway 整合測試通過 | 未開始：要 owner 回答放在哪裡 |
+| GPU 上 | 未驗證（KV cache 大小的計算、bf16、吞吐） |
 
 ## M0
 
@@ -59,13 +74,13 @@ Mac 上的測試：
 make test
 ```
 
-2026-12-09 加入 M2 之後的結果：`159 passed`（M0 結束時 65 passed，M1 結束時 127 passed）。
+2026-12-10 加入 M3 之後的結果：`311 passed, 1 skipped`（M0 結束時 65 passed，M1 結束時 127 passed，M2 結束時 159 passed；skip 的是還沒有 fixture 的 conformance 測試）。
 
 ```bash
 make lint
 ```
 
-2026-12-09 的結果：`All checks passed!`、`96 files already formatted`。
+2026-12-10 的結果：`All checks passed!`、`121 files already formatted`。
 
 GPU 環境的執行方式見 [m0-runbook.md](m0-runbook.md)。
 
