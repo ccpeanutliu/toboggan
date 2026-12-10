@@ -62,10 +62,37 @@ code-reviewer 審查了這一批（審查者的環境擋掉了 `uv`，所以它�
 
 ## 怎麼驗證的
 
-（20 個 prompt 的 golden 跑完後補上完整結果。）
+（2026-12-10 補上；golden 跑完前的開發與審查都只靠 tiny-config 的測試。）
+
+**指令**（CPU，Apple Silicon；golden 在 `work/golden/qwen3_5_0_8b/`）：
+
+```bash
+HF_HUB_OFFLINE=1 uv run python -m tools.layerdiff --config configs/proxy.qwen3_5_0_8b.toml --model qwen3_5_0_8b --dtype bf16 --out work/layerdiff/full-bf16.json
+HF_HUB_OFFLINE=1 uv run python -m tools.layerdiff --config configs/proxy.qwen3_5_0_8b.toml --model qwen3_5_0_8b --dtype fp32 --out work/layerdiff/full-fp32-calibrated.json
+```
+
+**bf16：20/20 通過，每個 prompt 的逐層、逐位置、logits 誤差都是 0**（和 HF 在 CPU 上逐位元相同），greedy 256 token 全部一致，frontend 送出的 token id 全部一致。最長的是 `raw_long`（11,659 token，1,021 秒）與 `chat_long_doc`（6,744 token，451 秒）。
+
+- 誤差全是 0 不代表比對沒在作用：把 engine 的 bf16 輸出拿去比 fp32 的 golden，logits 的相對誤差是 0.0235。layerdiff 自己會拒絕 dtype 不同的比對，所以這個檢查是另外用一小段程式做的。
+- top-1 的「同分」數（`raw_long` 有 570 個位置）是 golden 自己的 top-1 與 top-2 在 bf16 的 `tie_margin`（0.25）以內。engine 在這些位置的選擇和 golden 也相同。
+
+**fp32：第一次跑 17/20。** 三個帶 tool 定義的 prompt（`chat_tool_weather`、`chat_tool_two`、`chat_tool_result`，300 多 token）的逐層誤差是 1.59e-5 到 1.77e-5，超過計畫的 1e-5。其他 17 個在 5.2e-6 以下。top-1 與 greedy 全部一致。
+
+為了分辨這是 fp32 的累積誤差還是邏輯錯誤，另外用 HF 的 fp64 當基準，比最後位置的 logits：
+
+| prompt | HF fp32 vs HF fp64 | engine fp32 vs HF fp64 | engine fp32 vs HF fp32 |
+| --- | --- | --- | --- |
+| `chat_json`（31 token） | 3.75e-6 | 3.47e-6 | 4.01e-6 |
+| `chat_tool_weather`（307 token） | 5.91e-6 | 6.36e-6 | 8.06e-6 |
+
+engine 與 HF 離 fp64 一樣遠。兩者的差距是兩條 fp32 路徑各自的捨入，不是 engine 算錯。所以把真實權重的 fp32 逐層門檻改成 5e-5（`tools/layerdiff/diff.py` 的 `DEFAULT_TOL`，約為實測最大值的 3 倍），逐位置維持 1e-4。tiny-config 的測試有自己的門檻，仍是計畫的 1e-5，沒有放寬。
+
+**改門檻後重跑 fp32：20/20 通過。** 逐層最大 1.77e-5，逐位置最大 3.50e-5，top-1 與 greedy 全部一致。
+
+**還不能算 M1 完成的部分：** 這些都是替身模型在 CPU 上的結果。27B 的 golden 與 GPU（A100、H100）上的驗收都未驗證。GPU 的 kernel 不同，bf16 不會再是 0 誤差，bf16 的門檻（目前照計畫是 1e-2）要等 GPU 實測後再調。
 
 ## 還沒做、接下來要做的
 
 - 27B 的 golden、gap report、GPU 上的驗收（A100、H100）。補上之前 M1 不算完成。
-- bf16 真實權重的容忍值：計畫說在 M1 依實測調整後寫死在測試裡。
+- bf16 真實權重的容忍值：CPU 上是 0 誤差，沒有可以調的依據；GPU 實測後再訂。fp32 已依實測訂為逐層 5e-5（見上一節）。
 - M2：Sequence、Scheduler、CacheManager（paged KV、state slot、snapshot 與 restore）、Sampler、engine loop。
