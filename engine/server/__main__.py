@@ -1,0 +1,259 @@
+"""`python -m engine.server --model <path> ...`：啟動 OpenAI 相容 server（M3）。
+
+flag 名稱與意義照 `vllm serve`（計畫第 9 節）。計畫列的子集之外，另外接受幾個跑起來必需、和 vLLM 同名的 flag
+（--dtype、--max-num-seqs、--max-num-batched-tokens、--block-size、--num-gpu-blocks-override、
+--max-num-queued-reqs、--seed、--generation-config）。其他 flag 在啟動時報錯並列出。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+log = logging.getLogger("engine.server")
+
+REASONING_PARSERS = ("qwen3",)
+TOOL_PARSERS = ("qwen3_coder",)
+CPU_KV_BYTES = 4 << 30  # CPU 上沒有 --gpu-memory-utilization 可用，KV cache 固定用 4 GiB
+CUDA_RESERVE_BYTES = 2 << 30  # activation 等的保留量（還沒有 profile，GPU 上未驗證）
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="python -m engine.server", description=__doc__.splitlines()[0])
+    p.add_argument("--model", required=True, help="模型目錄（本機路徑；serving 不連 Hub）")
+    p.add_argument("--served-model-name", nargs="+", default=None)
+    p.add_argument("--host", default=None, help="預設聽所有介面（和 vLLM 相同）")
+    p.add_argument("--port", type=int, default=8000)
+    p.add_argument("--max-model-len", type=_parse_len, default=None)
+    p.add_argument("--tensor-parallel-size", "-tp", type=int, default=1)
+    p.add_argument("--gpu-memory-utilization", type=float, default=0.92)  # vLLM cache.py:186
+    p.add_argument("--enable-prefix-caching", action=argparse.BooleanOptionalAction, default=None)
+    p.add_argument("--enable-auto-tool-choice", action="store_true")
+    p.add_argument("--tool-call-parser", default=None)
+    p.add_argument("--reasoning-parser", default="")
+    p.add_argument("--speculative-config", "-sc", default=None)
+    # 跑起來必需的 vLLM 同名 flag
+    p.add_argument("--dtype", default="auto", choices=("auto", "bfloat16", "float32", "float16"))
+    p.add_argument("--max-num-seqs", type=int, default=32)
+    p.add_argument("--max-num-batched-tokens", type=int, default=8192)
+    p.add_argument("--block-size", type=int, default=16)
+    p.add_argument("--num-gpu-blocks-override", type=int, default=None)
+    p.add_argument(
+        "--max-num-queued-reqs", type=int, default=512, help="還沒結束的 request 上限，超過回 503"
+    )
+    p.add_argument("--seed", type=int, default=None)
+    p.add_argument(
+        "--generation-config",
+        default="auto",
+        help="auto：讀模型的 generation_config.json；vllm：不讀",
+    )
+    return p
+
+
+def _human_readable_int(value: str) -> int:
+    """vllm/utils/argparse_utils.py:30-74 `human_readable_int`：小寫是 10 進位（1k=1000），大寫是 2 進位（1K=1024）。"""
+    value = value.strip()
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)([kKmMgGtT])", value)
+    if match:
+        number, suffix = match.groups()
+        decimal = {"k": 10**3, "m": 10**6, "g": 10**9, "t": 10**12}
+        binary = {"K": 2**10, "M": 2**20, "G": 2**30, "T": 2**40}
+        if suffix in decimal:
+            return int(float(number) * decimal[suffix])
+        try:
+            return int(number) * binary[suffix]
+        except ValueError as e:
+            raise argparse.ArgumentTypeError(
+                f"Decimals are not allowed with binary suffixes like {suffix}. "
+                f"Did you mean to use {number}{suffix.lower()} instead?"
+            ) from e
+    return int(value)
+
+
+def _parse_len(value: str) -> int:
+    """vllm/utils/argparse_utils.py:77-94 `human_readable_int_or_auto`：-1 或 auto 表示自動配合記憶體。"""
+    value = value.strip()
+    if value == "-1" or value.lower() == "auto":
+        return -1
+    return _human_readable_int(value)
+
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = build_parser()
+    args, unknown = parser.parse_known_args(argv)
+    if unknown:
+        flags = sorted({u.split("=")[0] for u in unknown if u.startswith("-")}) or unknown
+        parser.error("不支援的參數：" + ", ".join(flags) + "（支援的 flag 見 --help）")
+    problems = []
+    if args.tensor_parallel_size != 1:
+        problems.append("--tensor-parallel-size 目前只支援 1（TP 在 M5）")
+    if args.enable_prefix_caching:
+        problems.append(
+            "--enable-prefix-caching 還沒實作（M6），請拿掉或改用 --no-enable-prefix-caching"
+        )
+    if args.speculative_config:
+        problems.append("--speculative-config 還沒實作（M6）")
+    if args.reasoning_parser and args.reasoning_parser not in REASONING_PARSERS:
+        problems.append(
+            f"--reasoning-parser 只支援 {REASONING_PARSERS}，收到 {args.reasoning_parser!r}"
+        )
+    if args.tool_call_parser is not None and args.tool_call_parser not in TOOL_PARSERS:
+        problems.append(f"--tool-call-parser 只支援 {TOOL_PARSERS}，收到 {args.tool_call_parser!r}")
+    if args.enable_auto_tool_choice and args.tool_call_parser is None:
+        problems.append("--enable-auto-tool-choice 需要同時設定 --tool-call-parser（和 vLLM 相同）")
+    if args.generation_config not in ("auto", "vllm"):
+        problems.append("--generation-config 只支援 auto 與 vllm")
+    if problems:
+        parser.error("；".join(problems))
+    return args
+
+
+def fingerprint() -> str:
+    commit = os.environ.get("LLM_ENGINE_COMMIT")
+    if not commit:
+        try:
+            commit = subprocess.run(
+                ["git", "rev-parse", "--short=8", "HEAD"],
+                cwd=Path(__file__).parent, capture_output=True, text=True, check=True,
+            ).stdout.strip()  # fmt: skip
+        except (OSError, subprocess.CalledProcessError):
+            commit = "dev"
+    return f"llm-engine-{commit}"
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = parse_args(sys.argv[1:] if argv is None else argv)
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
+    )
+    os.environ.setdefault("HF_HUB_OFFLINE", "1")  # serving 路徑不連 Hub（計畫第 10 節）
+    os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+
+    import torch
+    import uvicorn
+
+    from engine.core.engine import EngineConfig, LLMEngine
+    from engine.core.scheduler import SchedulerConfig
+    from engine.frontend.tokenizer import Tokenizer
+    from engine.loader.safetensors import load_qwen3_8
+    from engine.server.app import Server, ServerConfig, build_app
+    from engine.server.async_engine import AsyncEngine
+    from engine.server.protocol import load_generation_defaults
+
+    model_dir = Path(args.model).expanduser()
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    dtype = {
+        "auto": torch.bfloat16 if device == "cuda" else torch.float32,
+        "bfloat16": torch.bfloat16,
+        "float32": torch.float32,
+        "float16": torch.float16,
+    }[args.dtype]
+    log.info("載入 %s（%s、%s）", model_dir, device, dtype)
+    model, _report = load_qwen3_8(model_dir, dtype, device)
+    tok = Tokenizer(model_dir)
+
+    spec = model.cache_spec
+    block_bytes = args.block_size * spec.kv_bytes_per_token
+    if args.num_gpu_blocks_override is not None:
+        num_blocks = args.num_gpu_blocks_override
+    elif device == "cuda":
+        # vLLM 的語意：--gpu-memory-utilization 是這個 instance 自己的上限（佔整張卡的比例），
+        # 不扣其他 process 用掉的；但啟動時可用記憶體要夠（vllm/v1/worker/utils.py 的 request_memory）。
+        free, total = torch.cuda.mem_get_info()
+        requested = total * args.gpu_memory_utilization
+        ours = torch.cuda.memory_reserved()  # 權重載入後本 process 已經佔用的
+        if free + ours < requested:
+            raise SystemExit(
+                f"GPU 可用記憶體 {(free + ours) / 2**30:.2f} GiB 少於 --gpu-memory-utilization "
+                f"要求的 {requested / 2**30:.2f} GiB（其他 process 佔用了一部分），請調低這個值"
+            )
+        budget = requested - ours
+        budget -= args.max_num_seqs * spec.state_bytes_per_seq + CUDA_RESERVE_BYTES
+        num_blocks = int(budget // block_bytes)
+    else:
+        num_blocks = int(CPU_KV_BYTES // block_bytes)
+    if num_blocks <= 0:
+        raise SystemExit(
+            f"KV cache 沒有空間（算出 {num_blocks} 個 block），請調整 --gpu-memory-utilization"
+        )
+    capacity = num_blocks * args.block_size
+    model_max = model.cfg.max_position_embeddings or capacity
+    if args.max_model_len == -1:  # vLLM 的 -1/auto：放得下就用模型的上限，放不下就降到放得下的長度
+        max_model_len = min(model_max, capacity)
+        if max_model_len < model_max:
+            log.warning(
+                "KV cache 只放得下 %d 個 token，max_model_len 從 %d 降為 %d",
+                capacity,
+                model_max,
+                max_model_len,
+            )
+    elif args.max_model_len is None:  # vLLM：沒指定就用模型的上限，放不下時啟動失敗
+        max_model_len = model_max
+        if max_model_len > capacity:
+            raise SystemExit(
+                f"模型的最大長度 {model_max} 超過 KV cache 容量 {capacity} 個 token。"
+                "請調高 --gpu-memory-utilization，或用 --max-model-len 指定較小的值（-1 表示自動配合記憶體）"
+            )
+    else:
+        max_model_len = args.max_model_len
+        if max_model_len > capacity:
+            raise SystemExit(
+                f"--max-model-len {max_model_len} 超過 KV cache 容量 {capacity} 個 token"
+            )
+    log.info(
+        "KV cache：%d 個 block × %d token，max_model_len=%d",
+        num_blocks,
+        args.block_size,
+        max_model_len,
+    )
+
+    eos = tuple(
+        dict.fromkeys(
+            [
+                *model.cfg.eos_token_ids,
+                *([tok.eos_token_id] if tok.eos_token_id is not None else []),
+            ]
+        )
+    )
+    engine = LLMEngine(
+        model,
+        EngineConfig(
+            num_kv_blocks=num_blocks,
+            block_size=args.block_size,
+            scheduler=SchedulerConfig(
+                max_num_seqs=args.max_num_seqs,
+                max_num_batched_tokens=args.max_num_batched_tokens,
+                max_model_len=max_model_len,
+            ),
+            seed=args.seed,
+            eos_token_ids=eos,
+        ),
+    )
+    names = args.served_model_name or [args.model]
+    defaults = load_generation_defaults(model_dir) if args.generation_config == "auto" else {}
+    if defaults:
+        log.info("generation_config.json 的 sampling 預設值：%s", json.dumps(defaults))
+    server = Server(
+        ServerConfig(
+            served_names=names,
+            model_root=args.model,
+            max_model_len=max_model_len,
+            reasoning_parser=args.reasoning_parser or None,
+            tool_parser=args.tool_call_parser if args.enable_auto_tool_choice else None,
+            generation_defaults=defaults,
+            fingerprint=fingerprint(),
+        ),
+        AsyncEngine(engine, max_queued=args.max_num_queued_reqs),
+        tok,
+    )
+    uvicorn.run(build_app(server), host=args.host or "0.0.0.0", port=args.port, log_level="info")
+
+
+if __name__ == "__main__":
+    main()

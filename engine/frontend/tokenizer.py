@@ -25,6 +25,15 @@ class Tokenizer:
         )
 
     @property
+    def hf(self):
+        """底下的 HF fast tokenizer（detokenize 要用它的 backend_tokenizer）。"""
+        return self._tok
+
+    @property
+    def eos_token_id(self) -> int | None:
+        return self._tok.eos_token_id
+
+    @property
     def vocab_size(self) -> int:
         return len(self._tok)
 

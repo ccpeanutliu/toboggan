@@ -58,12 +58,16 @@ class Scheduler:
 
     # ---- 介面 ----
 
-    def add(self, seq: Sequence) -> None:
+    def validate(self, seq: Sequence) -> None:
+        """只看設定的檢查，不改狀態。"""
         limit = self.config.max_model_len
         if seq.num_tokens >= limit:
             raise ValueError(
                 f"prompt 有 {seq.num_tokens} 個 token，max_model_len 是 {limit}，沒有空間產生 output"
             )
+
+    def add(self, seq: Sequence) -> None:
+        self.validate(seq)
         if seq in self.waiting or seq in self.running:
             raise ValueError(f"sequence {seq.seq_id} 已經在 Scheduler 裡")
         if (

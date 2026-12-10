@@ -1,0 +1,59 @@
+"""CLI：vLLM 同名 flag 的子集；不支援的在啟動時報錯並列出（計畫第 9 節）。"""
+
+from __future__ import annotations
+
+import argparse
+
+import pytest
+
+from engine.server.__main__ import _parse_len, parse_args
+
+
+def test_vllm_style_flags_parse():
+    a = parse_args(
+        ["--model", "/m", "--served-model-name", "a", "b", "--max-model-len", "32k", "-tp", "1",
+         "--enable-auto-tool-choice", "--tool-call-parser", "qwen3_coder", "--reasoning-parser", "qwen3",
+         "--gpu-memory-utilization", "0.85", "--no-enable-prefix-caching", "--port", "9000"]
+    )  # fmt: skip
+    assert a.served_model_name == ["a", "b"] and a.max_model_len == 32000 and a.port == 9000
+
+
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [
+        ("4096", 4096),
+        ("32k", 32000),
+        ("32K", 32768),
+        ("25.6k", 25600),
+        ("1M", 2**20),
+        ("-1", -1),
+        ("auto", -1),
+    ],
+)
+def test_max_model_len_matches_vllm_human_readable_int(text, value):
+    # vllm/utils/argparse_utils.py：小寫 10 進位、大寫 2 進位
+    assert _parse_len(text) == value
+
+
+def test_binary_suffix_rejects_decimals():
+    with pytest.raises(argparse.ArgumentTypeError):
+        _parse_len("1.5K")
+
+
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        (["--model", "/m", "--enable-lora", "--max-loras=2"], "--enable-lora, --max-loras"),
+        (["--model", "/m", "-tp", "2"], "--tensor-parallel-size"),
+        (["--model", "/m", "--enable-prefix-caching"], "--enable-prefix-caching"),
+        (["--model", "/m", "--speculative-config", "{}"], "--speculative-config"),
+        (["--model", "/m", "--tool-call-parser", "hermes"], "--tool-call-parser"),
+        (["--model", "/m", "--enable-auto-tool-choice"], "--enable-auto-tool-choice"),
+        (["--model", "/m", "--reasoning-parser", "deepseek_r1"], "--reasoning-parser"),
+    ],
+)
+def test_unsupported_flags_fail_at_startup(argv, message, capsys):
+    with pytest.raises(SystemExit) as e:
+        parse_args(argv)
+    assert e.value.code == 2
+    assert message in capsys.readouterr().err

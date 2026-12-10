@@ -13,7 +13,7 @@ from pathlib import Path
 import torch
 
 VOCAB_SIZE = 512
-# 特殊 token 放在 vocab 尾端，和真實 tokenizer 的配置方式相同
+# 特殊 token 與 added token 放在 vocab 尾端，和真實 tokenizer 的配置方式相同
 SPECIAL_TOKENS = [
     "<|endoftext|>",
     "<|im_start|>",
@@ -199,7 +199,10 @@ def build_tokenizer(corpus: list[str]):
         f"<|filler_{i}|>" for i in range(VOCAB_SIZE - len(SPECIAL_TOKENS) - tok.get_vocab_size())
     ]
     tok.add_tokens(filler)
-    tok.add_special_tokens(SPECIAL_TOKENS)
+    # 和 Qwen3.5 的 tokenizer 相同：<|...|> 是 special token；<think>、<tool_call> 是一般的 added token
+    # （detokenize 時 skip_special_tokens 不會拿掉它們，reasoning 與 tool parser 才看得到）
+    tok.add_special_tokens(SPECIAL_TOKENS[:3])
+    tok.add_tokens(SPECIAL_TOKENS[3:])
     assert tok.token_to_id("<|endoftext|>") == EOS_ID, tok.token_to_id("<|endoftext|>")
     return PreTrainedTokenizerFast(
         tokenizer_object=tok,

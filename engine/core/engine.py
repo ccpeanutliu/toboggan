@@ -25,6 +25,9 @@ class EngineConfig:
     num_state_slots: int | None = None  # 預設等於 max_num_seqs
     scheduler: SchedulerConfig = field(default_factory=SchedulerConfig)
     seed: int | None = None  # 沒有 seed 的 request 共用的亂數來源
+    eos_token_ids: tuple[int, ...] | None = (
+        None  # 預設用模型 config 的；server 會加上 tokenizer 的 eos
+    )
 
     @property
     def slots(self) -> int:
@@ -45,18 +48,26 @@ class LLMEngine:
         self.scheduler = Scheduler(
             config.scheduler,
             self.cache,
-            eos_token_ids=tuple(model.cfg.eos_token_ids),
+            eos_token_ids=tuple(
+                model.cfg.eos_token_ids if config.eos_token_ids is None else config.eos_token_ids
+            ),
             device=model.device,
         )
         self.sampler = Sampler(seed=config.seed, device=model.device)
         self.num_steps = 0
         self.last_step_ran = False
+        self.last_batch: list[Sequence] = []
 
-    def add_request(self, prompt_ids: list[int], params: SamplingParams | None = None) -> Sequence:
-        seq = Sequence(prompt_ids, params or SamplingParams())
+    def validate(self, seq: Sequence) -> None:
+        """只看設定的檢查（token id 範圍、長度），不改任何狀態。不通過丟 ValueError。"""
         vocab = self.model.cfg.vocab_size
         if min(seq.prompt_ids) < 0 or max(seq.prompt_ids) >= vocab:
             raise ValueError(f"prompt 有超出詞表（0..{vocab - 1}）的 token id")
+        self.scheduler.validate(seq)
+
+    def add_request(self, prompt_ids: list[int], params: SamplingParams | None = None) -> Sequence:
+        seq = Sequence(prompt_ids, params or SamplingParams())
+        self.validate(seq)
         if seq.sampling.seed is not None:
             seq.generator = torch.Generator(device=self.model.device).manual_seed(seq.sampling.seed)
         self.scheduler.add(seq)
@@ -77,6 +88,7 @@ class LLMEngine:
         """
         batch = self.scheduler.schedule()
         self.last_step_ran = batch is not None
+        self.last_batch = [] if batch is None else list(batch.seqs)
         if batch is None:
             return []
         self.num_steps += 1

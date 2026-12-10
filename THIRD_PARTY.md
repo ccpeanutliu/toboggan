@@ -24,3 +24,8 @@
   - `engine/core/sampler.py`：`apply_top_k_top_p_pytorch`（改寫成單一列）；penalty（`_penalties_kernel`）與 min_p（`_min_p_kernel`）的運算語意，從 Triton 改寫成 PyTorch；處理順序照 `Sampler.apply_sampling_params`
   - `engine/core/sequence.py`：`SamplingParams` 的 temperature 下限（`_MAX_TEMP`）、greedy 門檻（`_SAMPLING_EPS`）、`seed=-1` 的處理
 - 改動：逐條 sequence 計算；亂數改用每條 sequence 自己的 `torch.Generator`（vLLM 用 seed、位置與 token 算 murmur3 雜湊亂數）。
+- M3 另外移植（同一個 tag；檔案開頭保留 SPDX 版權標示）：
+  - `engine/server/schema_coerce.py`：`vllm/tool_parsers/utils.py` 的 `_is_json_finite`、`extract_types_from_schema`、`_TYPE_ALIASES`、`coerce_to_schema_type`（照抄）；`vllm/parser/engine/parser_engine.py` 的 `_coerce_value`、`_coerce_dict`、`_fix_arg_types`（改成模組層函式）；`find_tool_properties` 簡化成只認 OpenAI chat 的 tool 格式
+  - `engine/server/output.py`：`vllm/v1/engine/detokenizer.py` 的 `get_decode_stream_seed`、`check_stop_strings`（照抄），以及 `BaseIncrementalDetokenizer` / `FastIncrementalDetokenizer` 的處理流程（只留本引擎用到的部分）
+  - `engine/server/messages.py`：`vllm/renderers/chat_utils/chat_message.py` 的 `_postprocess_messages` 與 `parse_chat_message_content` 裡純文字的部分
+  - `engine/server/parser.py`：`vllm/parser/qwen3.py` 的 `_PARAM_RE`、`_trim_wrapping_newlines`、參數轉 JSON 的方式與狀態轉移表。其餘（整個 parser 的流程）是依 vLLM 的行為另寫的，不是移植

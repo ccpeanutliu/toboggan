@@ -39,10 +39,14 @@ class Tolerance:
     tie_margin: float  # logits 差距在這以內的兩個 token 視為同分
 
 
-# layer 與 position 依計畫第 8 節；position 與 tie_margin 是 2026-12-09 在 Qwen3.5-0.8B 上實測後訂的，
+# 真實權重用（tiny-config 的測試有自己的門檻，仍是計畫的 1e-5）。2026-12-10 在 Qwen3.5-0.8B 的 20 個 prompt 上實測：
+# - fp32：layer 最大 1.77e-5、position 最大 3.50e-5（三個 tool prompt；其他都在 5.2e-6 以下）。對 HF fp64 量過，
+#   本引擎 fp32 與 HF fp32 離 fp64 一樣遠（6.4e-6 與 5.9e-6），是 fp32 的累積誤差，不是邏輯錯誤；
+#   layer 設 5e-5，留約 3 倍空間。
+# - bf16：CPU 上和 HF 逐位元相同（誤差 0）。GPU 的 kernel 不同，先用計畫第 8 節的 1e-2，GPU 實測後再調。
 # 依據見 docs/devlog/2026-12-09-m1-reference-engine.md
 DEFAULT_TOL = {
-    "fp32": Tolerance(layer=1e-5, position=1e-4, tie_margin=1e-3),
+    "fp32": Tolerance(layer=5e-5, position=1e-4, tie_margin=1e-3),
     "bf16": Tolerance(layer=1e-2, position=5e-2, tie_margin=0.25),
 }
 
