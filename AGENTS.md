@@ -1,4 +1,4 @@
-# AGENTS.md：llm-engine
+# AGENTS.md：toboggan
 
 開始工作前先讀這份文件、[docs/status.md](docs/status.md)，以及 [docs/devlog/](docs/devlog/) 最新的一篇。完整計畫在 Claude Docs：[自製 LLM Inference Engine 實作計畫](https://claude.ai/artifact/4x4y1HqYuDinzEp8Z8PXg6)。下面的規則摘自計畫第 11 節，加上 owner 在 2026-12-09 給的指示。
 

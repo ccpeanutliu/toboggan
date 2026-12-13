@@ -1,4 +1,6 @@
-# llm-engine
+# toboggan
+
+名字取自企鵝把肚子貼在冰上滑行（tobogganing），比用腳走快得多。
 
 只支援指定模型的 LLM inference engine。第一批模型是 Qwen3.8-27B 與 Qwen4-35B-A3B，目標硬體是 A100、H100、H200。對外行為與 vLLM 相容，達標後在這些模型上取代 vLLM。
 
