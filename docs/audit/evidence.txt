@@ -1,0 +1,13 @@
+torch 2.15.0+cpu httpx 0.29.0
+chat tokens before=1 after_64_short=1 after_next_step=2
+prefill budget=4 computed=17
+batch error=ValueError waiting=1
+orphan executed during next generate: True
+batch error=ValueError waiting=1
+orphan executed during next generate: True
+50ms fake forward: queue_ms=63.00 inference_ms=0.00 queue_equals_ttft=True
+text='x' DONE=True bench_ok=True ttft_observed=True
+text='x' DONE=False bench_ok=True ttft_observed=True
+text='' DONE=False bench_ok=True ttft_observed=True
+mock nvidia-smi absent=skip present_without_cuda=pass required_without_cuda=fail
+Reproduced baseline behaviors. No GPU or model inference benchmark.

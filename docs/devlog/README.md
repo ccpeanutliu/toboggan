@@ -16,6 +16,8 @@
 
 ## 清單
 
+- [2026-12-17：跨機交接與共用專案上下文](2026-12-17-project-handoff.md)
+- [2026-12-17：Git worktree 隔離與架構審查](2026-12-17-architecture-audit.md)
 - [2026-12-09：M3 OpenAI 相容 server](2026-12-09-m3-openai-server.md)
 - [2026-12-09：M2 engine loop 與雙 cache](2026-12-09-m2-engine-loop.md)
 - [2026-12-09：M1 reference engine（先對替身模型 Qwen3.5-0.8B）](2026-12-09-m1-reference-engine.md)

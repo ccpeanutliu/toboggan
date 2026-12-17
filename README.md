@@ -2,9 +2,9 @@
 
 名字取自企鵝把肚子貼在冰上滑行（tobogganing），比用腳走快得多。
 
-只支援指定模型的 LLM inference engine。第一批模型是 Qwen3.8-27B 與 Qwen4-35B-A3B，目標硬體是 A100、H100、H200。對外行為與 vLLM 相容，達標後在這些模型上取代 vLLM。
+只支援指定模型的 LLM inference engine。優先開發 Qwen3.8-27B，下一個目標為 DeepSeek-V4.1-Flash-1214 的純文字推論。目標硬體是 A100、H100、H200。對外行為與 vLLM 相容，達標後在這些模型上取代 vLLM。
 
-完整的實作計畫在 Claude Docs：[自製 LLM Inference Engine 實作計畫（Qwen3.8 / Qwen4）](https://claude.ai/artifact/4x4y1HqYuDinzEp8Z8PXg6)。
+換機或開新對話時，先讀 [AGENTS.md](AGENTS.md)、[現行目標](docs/CONTEXT.md)和[本輪交接](docs/HANDOFF.md)。[原始計畫](docs/PLAN.md)保留早期設計，後續調整見[決策紀錄](docs/decisions/README.md)。
 
 ## 目前進度
 

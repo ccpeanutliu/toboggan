@@ -1,6 +1,8 @@
 # 狀態
 
-最後更新：2026-12-10
+最後更新：2026-12-17
+
+先讀[現行目標](CONTEXT.md)和[本輪交接](HANDOFF.md)。[第一輪架構審查](audit/AUDIT.md)已有 Windows CPU [驗證紀錄](devlog/2026-12-17-architecture-audit.md)，待 Mac 複核。正式替換門檻為同條件下至少追平 vLLM。Qwen4 暫緩，原有工件保留為歷史紀錄。
 
 | Milestone | 狀態 | 說明 |
 | --- | --- | --- |
@@ -9,7 +11,7 @@
 | M2 Engine loop 與雙 cache | 進行中（Mac 上的驗收已通過） | 邏輯與不變性在 CPU 上驗證完；GPU 上的驗收未驗證 |
 | M3 OpenAI-compatible server | 進行中（Mac 上的實作與測試完成） | 驗收的兩項（fixture 比對、gateway 整合測試）要等 GPU 環境的 fixture 與 owner 的回答 |
 | M4 效能 | 未開始 | |
-| M5 Qwen4-35B-A3B | 未開始 | |
+| M5 DeepSeek-V4.1-Flash-1214 | 未開始 | 先驗純文字路徑、量化與記憶體需求，待更新 M0 清單 |
 | M6 Prefix caching 與 MTP | 未開始 | |
 | M7 Prod hardening | 未開始 | |
 | M8 選配與演練 | 未開始 | |

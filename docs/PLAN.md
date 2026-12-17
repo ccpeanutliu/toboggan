@@ -2,6 +2,8 @@
 
 Dec 8, 2026 · @Peanut
 
+> 這份文件保留原始規劃。2026-12-17 更新的[模型順序與正式效能門檻](decisions/0001-models-and-performance.md)優先於本文對 Qwen4 和 90% 的描述。換機接手請讀 [HANDOFF.md](HANDOFF.md)。
+
 ## 1. 目的與範圍
 
 本專案是一個只支援指定模型的 LLM inference engine，讓新模型發布當天就能在 A100、H100、H200 上用到我們需要的功能。最終目標是在我們使用的模型上取代 vLLM，成為 prod engine；vLLM 保留為效能基準與 fallback。本引擎對外行為與 vLLM 相容，切換與回退時 gateway 只需改 upstream。

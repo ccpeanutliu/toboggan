@@ -1,6 +1,12 @@
 # AGENTS.md：toboggan
 
-開始工作前先讀這份文件、[docs/status.md](docs/status.md)，以及 [docs/devlog/](docs/devlog/) 最新的一篇。完整計畫在 Claude Docs：[自製 LLM Inference Engine 實作計畫](https://claude.ai/artifact/4x4y1HqYuDinzEp8Z8PXg6)。下面的規則摘自計畫第 11 節，加上 owner 在 2026-12-09 給的指示。
+## 接手與交班
+
+1. 開始前先讀本檔、[現行目標](docs/CONTEXT.md)、[本輪交接](docs/HANDOFF.md)、[里程碑](docs/status.md) 與[日誌索引](docs/devlog/README.md)最上面的一篇。按任務查閱[原始計畫](docs/PLAN.md)與[未決問題](docs/open-questions.md)。較新的 owner 決策見[決策紀錄](docs/decisions/README.md)。
+2. 執行 `git status --short --branch`、`git rev-parse HEAD` 和 `git worktree list`。確認分支、基準和本機變更。若與交接有差異，先比對相關檔案，保留未提交工作。不要為了符合交接而重設工作目錄。
+3. 接續時先說明目標、已完成的證據和下一步。多人協作時每個寫入者使用各自的分支與 worktree，標明責任範圍。協調者複核結果並統一更新交接。外部 agent 尚未回報時，明確標記未驗證。
+4. 換機或結束一段實作時，更新 `docs/HANDOFF.md`，寫下基準 SHA、工作分支、已做事項、未同步變更、重跑指令、實測結果、阻礙與下一步。長期決策才更新 `docs/CONTEXT.md` 和 `docs/decisions/`。唯讀審查以對話交付同樣的摘要，勿擅自改檔。
+5. 交接文件會公開。不要放入憑證、主機位址、個人絕對路徑、內部清單或對話逐字稿。只有實際推到共用分支的檔案能透過 Git 換機接手。每次 commit、push 仍遵循本檔的 owner 授權規則。
 
 ## Owner 的指示
 

@@ -2,7 +2,7 @@
 
 規則：reference 裡找不到答案的細節記在這裡，不要猜（[AGENTS.md](../AGENTS.md) 第 5 條）。查到答案後移到「已查證」，並寫下來源。
 
-最後更新：2026-12-09
+最後更新：2026-12-17
 
 ## 已查證
 
@@ -48,6 +48,12 @@
 
 
 ## 未決
+
+### 2026-12-17 架構審查
+
+- Chatbot、RAG、Batch 的流量與驗收分位數、SLO 和批次期限尚待確認。正式效能至少追平 vLLM，SGLang 作為研究對照。
+- DeepSeek-V4.1-Flash-1214 的官方文字 reference、完整權重 revision、各 GPU 支援的量化與並行配置尚待確認。[本輪查證](audit/AUDIT.md)只確認了模型 config。
+- 目前 Qwen4 暫緩，舊有 Qwen4 問題留作歷史紀錄。確認 M0 使用的 Qwen3.8 專用設定、vLLM 映像 digest、正式機可執行條件及報告交接方式。
 
 ### 需要 owner 回答
 
