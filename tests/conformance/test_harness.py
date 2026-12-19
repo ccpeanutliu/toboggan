@@ -23,10 +23,17 @@ MODEL = "Qwen/Qwen3.8-27B"
 
 @pytest.fixture(scope="module")
 def recorded(tmp_path_factory, tiny_model, tiny_tok, tiny_qwen3_8):
-    server = make_server(tiny_model, tiny_tok, tiny_qwen3_8, max_model_len=2048, served_names=[MODEL],
-                         reasoning_parser="qwen3", tool_parser="qwen3_coder")  # fmt: skip
     # 固定測試 server 的亂數來源，chat_no_sampling_params 仍不傳 seed。
-    server.engine.engine.sampler.generator.manual_seed(0)
+    server = make_server(
+        tiny_model,
+        tiny_tok,
+        tiny_qwen3_8,
+        max_model_len=2048,
+        served_names=[MODEL],
+        engine_seed=0,
+        reasoning_parser="qwen3",
+        tool_parser="qwen3_coder",
+    )
     uv = uvicorn.Server(
         uvicorn.Config(build_app(server), host="127.0.0.1", port=0, log_level="warning")
     )
@@ -139,7 +146,20 @@ def test_bad_recording_is_not_a_reference(tmp_path, issue):
         fixture_sets(tmp_path)
 
 
-@pytest.mark.parametrize("issue", ["empty_case", "request", "response", "status", "id", "valid"])
+@pytest.mark.parametrize(
+    "issue",
+    [
+        "empty_case",
+        "request",
+        "response",
+        "status",
+        "wrong_expectation",
+        "broken_models",
+        "missing_done",
+        "id",
+        "valid",
+    ],
+)
 def test_import_checks_each_case_against_its_index(tmp_path, issue):
     item = {"id": "health", "status": 200, "expect": "ok"}
     case = {
@@ -154,6 +174,15 @@ def test_import_checks_each_case_against_its_index(tmp_path, issue):
         del case[issue]
     elif issue == "status":
         case["response"]["status"] = 500
+    elif issue == "wrong_expectation":
+        item["status"] = case["response"]["status"] = 404
+    elif issue == "broken_models":
+        case["request"]["path"] = "/v1/models"
+        case["response"]["body"] = {"data": [None]}
+    elif issue == "missing_done":
+        case["stream"] = True
+        event = {"choices": [{"delta": {}, "finish_reason": "stop"}]}
+        case["response"].update(raw=f"data: {json.dumps(event)}\n\n", events=[event])
     (tmp_path / "index.json").write_text(json.dumps({"cases": 1, "index": [item]}))
     (tmp_path / "health.json").write_text(json.dumps(case))
     if issue == "valid":
@@ -172,3 +201,12 @@ def test_replay_preserves_decomposed_unicode(tiny_qwen3_8):
     engine.script = Script(text, "length", False)
     stream = engine.submit([1], None)
     assert tok.decode(stream.tokens) == text
+
+
+def test_replay_stream_does_not_split_unicode_line_separators():
+    from tests.conformance.harness import _sse_events
+
+    event = {"choices": [{"delta": {"content": "a\u2028b"}, "finish_reason": "stop"}]}
+    assert _sse_events(
+        "data: " + json.dumps(event, ensure_ascii=False) + "\n\ndata: [DONE]\n\n"
+    ) == [event, "[DONE]"]

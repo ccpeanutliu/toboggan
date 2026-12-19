@@ -24,10 +24,13 @@ def tiny_tok(tiny_qwen3_8):
     return Tokenizer(tiny_qwen3_8)
 
 
-def make_server(model, tok, path, max_queued=64, max_model_len=MAX_MODEL_LEN, **cfg) -> Server:
+def make_server(
+    model, tok, path, max_queued=64, max_model_len=MAX_MODEL_LEN, *, engine_seed=None, **cfg
+) -> Server:
     eng = LLMEngine(
         model,
         EngineConfig(
+            seed=engine_seed,
             num_kv_blocks=256,
             block_size=8,
             scheduler=SchedulerConfig(

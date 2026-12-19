@@ -21,6 +21,7 @@ from pathlib import Path
 
 from engine.core.sequence import Sequence
 from engine.server.async_engine import RequestTimes, StepUpdate
+from tools.record.recorder import check_body, parse_stream, unexpected_status
 
 FIXTURE_ROOT = Path(__file__).parent / "fixtures"
 
@@ -61,7 +62,7 @@ class FixtureSet:
     metrics_after: str | None
 
 
-def _check_entry(index: Path, item: dict, case: dict) -> None:
+def _check_entry(index: Path, item: dict, case: dict, *, allow_invalid: bool) -> None:
     request = case.get("request") if isinstance(case, dict) else None
     response = case.get("response") if isinstance(case, dict) else None
     if not (
@@ -80,6 +81,21 @@ def _check_entry(index: Path, item: dict, case: dict) -> None:
     ):
         raise ValueError(f"{index} 的 {item['id']} 缺少有效的 request、response 或與索引不符")
 
+    if allow_invalid:
+        return
+    problem = None
+    if unexpected_status(case["expect"], response["status"]):
+        problem = f"HTTP {response['status']}, expected {case['expect']}"
+    elif case["expect"] == "ok":
+        if case.get("stream") or "events" in response:
+            events, problem = parse_stream(response.get("raw") or "")
+            if events != response.get("events"):
+                problem = problem or "SSE 事件與原始記錄不符"
+        else:
+            problem = check_body(request["path"], response.get("body"))
+    if problem:
+        raise ValueError(f"{index} 的 {item['id']} 無效，{problem}")
+
 
 def fixture_sets(root: Path = FIXTURE_ROOT, *, allow_invalid: bool = False) -> list[FixtureSet]:
     out = []
@@ -90,7 +106,7 @@ def fixture_sets(root: Path = FIXTURE_ROOT, *, allow_invalid: bool = False) -> l
             path = index.parent / f"{item['id']}.json"
             if path.exists():
                 case = json.loads(path.read_text())
-                _check_entry(index, item, case)
+                _check_entry(index, item, case, allow_invalid=allow_invalid)
                 cases[item["id"]] = case
         if not cases or len(cases) != len(summary["index"]) or len(cases) != summary.get("cases"):
             raise ValueError(f"{index} 錄製資料不完整")
@@ -422,12 +438,10 @@ def compare_metrics(expected_text: str | None, actual_text: str, rep: Report) ->
 
 
 def _sse_events(text: str) -> list:
-    out = []
-    for line in text.splitlines():
-        if line.startswith("data: "):
-            data = line[len("data: ") :]
-            out.append(data if data == "[DONE]" else json.loads(data))
-    return out
+    events, problem = parse_stream(text)
+    if problem:
+        raise ValueError(f"重播的 SSE 無效，{problem}")
+    return events
 
 
 def replay(

@@ -310,6 +310,7 @@ def test_resume_binds_to_weight_contents(tiny_qwen3_8, tmp_path):
 
 
 def test_resume_is_bound_to_device_settings(tiny_qwen3_8, tmp_path, monkeypatch):
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     cfg = tiny_config(tiny_qwen3_8, tmp_path, max_new_tokens=1)
 
     def run():

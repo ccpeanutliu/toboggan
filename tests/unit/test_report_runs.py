@@ -218,3 +218,17 @@ def test_dead_server_is_failed_before_progress_is_published(tmp_path, monkeypatc
         ("server.ok.bench", "fail", True),
         ("server.ok.fixtures", "skip", None),
     ]
+
+
+@pytest.mark.parametrize(
+    ("step", "detail", "reason"),
+    [
+        ("preflight.weights.m", {"mismatched": ["model.safetensors"]}, "model.safetensors"),
+        ("server.m.smoke", {"status": 500, "body": "server failure"}, "HTTP 500"),
+    ],
+)
+def test_gap_report_keeps_failure_reason(step, detail, reason):
+    report = _report()
+    report["results"].append({"id": step, "status": "fail", "detail": detail})
+    text = gap_report.render([report])
+    assert step in text and reason in text

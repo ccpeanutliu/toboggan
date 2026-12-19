@@ -18,6 +18,15 @@ def _failure_reason(detail: dict) -> str:
         return "server process 提前結束"
     if error := detail.get("error") or detail.get("diagnostics") or detail.get("problems"):
         return str(error)[:300]
+    weights = [
+        f"{key}={detail[key]}"
+        for key in ("mismatched", "missing_on_disk", "not_in_expected_list")
+        if detail.get(key)
+    ]
+    if weights:
+        return ", ".join(weights)[:300]
+    if "status" in detail:
+        return f"HTTP {detail['status']} {detail.get('body', '')}"[:300]
     for level in detail.get("levels") or []:
         if isinstance(level, dict) and level.get("errors"):
             return str(level["errors"][0])[:300]

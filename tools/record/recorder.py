@@ -22,12 +22,12 @@ from tools.record.cases import Case, build_cases
 _KEEP_HEADERS = ("content-type", "transfer-encoding", "cache-control", "connection", "x-request-id")
 
 
-def _unexpected(case: Case, status: int | None) -> bool:
+def unexpected_status(expect: str, status: int | None) -> bool:
     if status is None:
         return True
-    if case.expect == "ok":
+    if expect == "ok":
         return not 200 <= status < 300
-    if case.expect == "error":
+    if expect == "error":
         return not 400 <= status < 500
     return not (200 <= status < 300 or 400 <= status < 500)
 
@@ -40,7 +40,7 @@ def _reject_constant(value: str) -> None:
 _FINISH_REASONS = {"stop", "length", "tool_calls", "function_call", "content_filter"}
 
 
-def _parse_stream(text: str) -> tuple[list, str | None]:
+def parse_stream(text: str) -> tuple[list, str | None]:
     """保留出錯後的所有事件。只有原始 data: [DONE] 能結束串流。"""
     events = []
     done = False
@@ -116,7 +116,7 @@ def _parse_stream(text: str) -> tuple[list, str | None]:
     return events, problem
 
 
-def _check_body(path: str, body: object) -> str | None:
+def check_body(path: str, body: object) -> str | None:
     if path == "/v1/models":
         models = body.get("data") if isinstance(body, dict) else None
         if not isinstance(models, list) or not models:
@@ -163,7 +163,7 @@ def _send(client: httpx.Client, base_url: str, case: Case) -> dict:
     }
     content_type = response.headers.get("content-type", "").partition(";")[0].strip().lower()
     if content_type == "text/event-stream":
-        events, problem = _parse_stream(text)
+        events, problem = parse_stream(text)
         record |= {"raw": text, "events": events}
     else:
         problem = "expected SSE response"
@@ -174,7 +174,7 @@ def _send(client: httpx.Client, base_url: str, case: Case) -> dict:
     if response.is_success and case.expect == "ok":
         if case.stream and problem:
             record["stream_error"] = problem
-        elif not case.stream and (error := _check_body(case.path, record.get("body"))):
+        elif not case.stream and (error := check_body(case.path, record.get("body"))):
             record["response_error"] = error
     return record
 
@@ -239,7 +239,7 @@ def record(
             except httpx.HTTPError as exc:
                 entry["error"] = f"{type(exc).__name__}: {exc}"
                 status = None
-            unexpected = _unexpected(case, status)
+            unexpected = unexpected_status(case.expect, status)
             if unexpected:
                 diagnostics[case.id] = (
                     entry.get("error") or f"HTTP {status}, expected {case.expect}"
