@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import time
+from io import StringIO
 from pathlib import Path
 
 import httpx
@@ -36,16 +37,26 @@ def _reject_constant(value: str) -> None:
     raise ValueError(value)
 
 
+_FINISH_REASONS = {"stop", "length", "tool_calls", "function_call", "content_filter"}
+
+
 def _parse_stream(text: str) -> tuple[list, str | None]:
     """保留出錯後的所有事件。只有原始 data: [DONE] 能結束串流。"""
     events = []
     done = False
     terminated = False
-    finished = False
+    seen = set()
+    finished = set()
+    pending = False
     problem = None
-    for line in text.splitlines():
-        if done and not line:
-            terminated = True
+    # SSE 只以 CR、LF 或 CRLF 分行。JSON 字串內的 U+2028 不是事件邊界。
+    for raw in StringIO(text, newline=None):
+        line = raw.removesuffix("\n")
+        if not line:
+            pending = False
+            if done:
+                terminated = True
+            continue
         if line.startswith("event:") and line[6:].strip() == "error":
             problem = problem or "SSE error event"
         data = parse_data_line(line)
@@ -53,6 +64,9 @@ def _parse_stream(text: str) -> tuple[list, str | None]:
             continue
         if done:
             problem = problem or "SSE data after [DONE]"
+        if pending:
+            problem = problem or "missing SSE event separator"
+        pending = True
         if data == DONE:
             done = True
             events.append(DONE)
@@ -77,11 +91,18 @@ def _parse_stream(text: str) -> tuple[list, str | None]:
                     choice.get("text"), str
                 ):
                     problem = problem or "missing SSE delta or text"
+                index = choice.get("index", 0)
+                if not isinstance(index, int) or index < 0:
+                    problem = problem or "invalid SSE choice index"
+                    continue
+                seen.add(index)
+                if index in finished:
+                    problem = problem or "SSE choice after finish_reason"
                 reason = choice.get("finish_reason")
                 if reason is not None:
-                    if not isinstance(reason, str) or not reason or reason == "error":
+                    if not isinstance(reason, str) or reason not in _FINISH_REASONS:
                         problem = problem or "invalid SSE finish_reason"
-                    finished = True
+                    finished.add(index)
         elif "usage" not in event:
             problem = problem or "missing SSE choices"
     if not done:
@@ -90,7 +111,7 @@ def _parse_stream(text: str) -> tuple[list, str | None]:
         problem = problem or "truncated SSE [DONE] event"
     elif len(events) == 1:
         problem = problem or "empty SSE stream"
-    elif not finished:
+    elif not finished or seen != finished:
         problem = problem or "missing SSE finish_reason"
     return events, problem
 
@@ -98,7 +119,15 @@ def _parse_stream(text: str) -> tuple[list, str | None]:
 def _check_body(path: str, body: object) -> str | None:
     if path == "/v1/models":
         models = body.get("data") if isinstance(body, dict) else None
-        return None if isinstance(models, list) and models else "invalid model list"
+        if not isinstance(models, list) or not models:
+            return "invalid model list"
+        for card in models:
+            if not isinstance(card, dict) or not isinstance(card.get("id"), str) or not card["id"]:
+                return "invalid model id"
+            length = card.get("max_model_len")
+            if length is not None and (not isinstance(length, int) or length <= 0):
+                return "invalid max_model_len"
+        return None
     if path not in ("/v1/completions", "/v1/chat/completions"):
         return None
     choices = body.get("choices") if isinstance(body, dict) else None
@@ -108,7 +137,7 @@ def _check_body(path: str, body: object) -> str | None:
         if not isinstance(choice, dict):
             return "invalid completion choice"
         reason = choice.get("finish_reason")
-        if not isinstance(reason, str) or not reason or reason == "error":
+        if not isinstance(reason, str) or reason not in _FINISH_REASONS:
             return "invalid completion finish_reason"
         if path == "/v1/completions" and not isinstance(choice.get("text"), str):
             return "missing completion text"

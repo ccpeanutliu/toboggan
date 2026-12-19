@@ -307,3 +307,19 @@ def test_resume_binds_to_weight_contents(tiny_qwen3_8, tmp_path):
     assert changed["fingerprint"] != first["fingerprint"]
     assert run(b)["resumed"] is True
     assert changed["file_sha256"] == run(b, resume=False)["file_sha256"]
+
+
+def test_resume_is_bound_to_device_settings(tiny_qwen3_8, tmp_path, monkeypatch):
+    cfg = tiny_config(tiny_qwen3_8, tmp_path, max_new_tokens=1)
+
+    def run():
+        return generate(cfg, "tiny", "fp32", prompt_ids=["raw_short_en"])["prompts"][0]["resumed"]
+
+    assert not run()
+    assert run()
+    cfg["models"]["tiny"]["golden"]["max_memory"] = {"cpu": "2GiB"}
+    assert not run()
+    cfg["models"]["tiny"]["golden"]["cuda_visible_devices"] = "0"
+    assert not run()
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
+    assert not run()

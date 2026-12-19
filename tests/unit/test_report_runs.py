@@ -13,6 +13,9 @@ from tools.common.config import load_config
 
 
 def _stub_server(monkeypatch):
+    monkeypatch.setattr(
+        pipeline.preflight, "check_gpu", lambda required: ("skip", {"required": required})
+    )
     server = Mock(base_url="http://localhost", process=None)
     server.start.return_value = {"state": "started"}
     server.wait_ready.return_value = {"state": "ready"}
@@ -143,7 +146,9 @@ def test_failed_benchmark_does_not_hide_another_servers_success():
     report = _report()
     report["summary"]["fail"] = 1
     report["results"].append(report["results"][0] | {"id": "server.dead.bench", "status": "fail"})
+    report["results"][-1]["detail"] = {"levels": [_level(ok=1, failed=1, errors=["HTTP 503"])]}
     gap = gap_report.render([report])
+    assert "server.dead.bench" in gap and "HTTP 503" in gap
     assert "| ok | small | 1 | 2 / 2 |" in gap and "| dead | small |" not in gap
 
 
@@ -160,6 +165,11 @@ def test_failed_benchmark_does_not_hide_another_servers_success():
         ({}, "pass", {"levels": [_level(ok=0, requests=0)]}),
         ({}, "pass", {"levels": [_level(ok=0, failed=2)]}),
         ({}, "pass", {"levels": [_level(ok=1)]}),
+        ({}, "pass", {"levels": [_level(ttft_ms="broken")]}),
+        ({}, "pass", {"levels": [_level(tpot_ms={"p50": float("inf")})]}),
+        ({}, "pass", {"levels": [_level(prompt_tokens_mean="bad")]}),
+        ({}, "pass", {"levels": [_level(output_tokens_per_s="unknown")]}),
+        ({}, "pass", {"levels": [{"ok": 1, "requests": 1, "failed": 0, "output_tokens_per_s": 5}]}),
         ({}, "pass", {"levels": [_level(output_tokens_per_s=None)]}),
         ({}, "pass", {"levels": [_level(output_tokens_per_s=0)]}),
         ({}, "pass", {"levels": [_level(output_tokens_per_s=float("nan"))]}),

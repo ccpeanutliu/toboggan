@@ -133,6 +133,7 @@ def load_model(path: Path, dtype: str, golden: dict, gdn_impl: str):
         "dtype": DTYPES[dtype],
         "local_files_only": True,
         "output_loading_info": True,
+        "use_safetensors": True,
         "device_map": device_map,
         "trust_remote_code": bool(golden.get("trust_remote_code_model", False)),
     }
@@ -473,6 +474,19 @@ def _run_fingerprint(
         "weights": {p.name: sha256_file(p) for p in shards},
         "dtype": dtype,
         "options": opts.__dict__,
+        # 相同裝置設定仍可能因可用記憶體不同而得到另一種 auto 分配。
+        "placement": {
+            "device_map": golden.get("device_map", "auto"),
+            "max_memory": golden.get("max_memory"),
+            "cuda_visible_devices": golden.get("cuda_visible_devices"),
+            "visible": os.environ.get("CUDA_VISIBLE_DEVICES"),
+            "resolved": {
+                k: str(v)
+                for k, v in (
+                    getattr(model, "hf_device_map", None) or _device_summary(model)
+                ).items()
+            },
+        },
         "gdn_impl": golden.get("gdn_impl", "torch"),
         "tokenizer": [
             type(tokenizer).__name__,
@@ -552,6 +566,7 @@ def generate(
         "final_module": capture.final_module,
         "dtype": dtype,
         "devices": _device_summary(model),
+        "placement": run_fingerprint["placement"],
         "kernels": kernels,
         "loading": loading,
         "generation_defaults": run_fingerprint["generation_defaults"],

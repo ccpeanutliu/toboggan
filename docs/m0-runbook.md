@@ -227,7 +227,7 @@ GPU 探測會列出 driver 所見裝置，另按 PyTorch 的 CUDA 編號逐一�
 
 每次執行都會產生一份新的報告，檔名帶開始時間與隨機 run_id。同一次執行的進度、最終報告、fixture 封存檔與 golden 摘要共用 run_id。`make gap-report` 會把 `reports/` 裡的每一份都列出來。Preflight 每次都會跑。
 
-Golden 重跑時會沿用已經完成的 prompt，但只在「指紋」相同時才沿用：golden 工具的原始碼、模型的 `config.json`、safetensors 分片與索引的 SHA-256、dtype、設定檔裡的 golden 選項、套件版本，任何一項變了就重算。資料檔的雜湊對不上（例如上次寫到一半被終止）也會重算。要無條件全部重算：
+Golden 重跑時會沿用已經完成的 prompt，但只在「指紋」相同時才沿用：golden 工具的原始碼、模型的 `config.json`、safetensors 分片與索引的 SHA-256、dtype、產生與擷取選項、裝置設定和實際分配、套件版本，任何一項變了就重算。資料檔的雜湊對不上（例如上次寫到一半被終止）也會重算。要無條件全部重算：
 
 ```bash
 ./run-in-env.sh --config configs/m0.a100.toml --only golden --no-resume
@@ -244,9 +244,9 @@ printf '%s  %s\n' "${archive_sha256:?}" "$archive" | shasum -a 256 -c - &&
   mkdir -p "$dest" && tar -xzf "$archive" -C "$dest"
 ```
 
-錄製失敗也保留封存檔供診斷。查 `index.json` 的 `invalid` 和 `diagnostics`，修正後重錄。預期成功的串流需收到正常 finish_reason 和完整的 `[DONE]`。預期錯誤的 request 接受 4xx，探索案例接受 2xx 或 4xx。正式比對會拒絕已標記無效、空白或缺件的錄製。
+錄製失敗也保留封存檔供診斷。查 `index.json` 的 `invalid` 和 `diagnostics`，修正後重錄。預期成功的串流需收到每個 choice 的正常 finish_reason 和完整的 `[DONE]`。預期錯誤的 request 接受 4xx，探索案例接受 2xx 或 4xx。正式比對會拒絕已標記無效、空白或缺件的錄製。
 
-Gap report 列出各輪範圍與失敗狀態。只有已結束的報告中，該組 bench 所有並發級別均有請求、全數成功且輸出吞吐有效，才會列入基準表。仍須核對硬體與 workload 才能做效能比較。
+Gap report 列出各輪範圍、失敗步驟與錯誤摘要。只有已結束的報告中，該組 bench 所有並發級別均有請求、全數成功且輸出吞吐有效，才會列入基準表。仍須核對硬體與 workload 才能做效能比較。
 
 產生 gap report：
 

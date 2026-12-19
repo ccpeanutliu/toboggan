@@ -13,6 +13,19 @@ from pathlib import Path
 from tools.accept.report import bench_rows, gpu_rows, selection_text, server_rows
 
 
+def _failure_reason(detail: dict) -> str:
+    if detail.get("server_died"):
+        return "server process 提前結束"
+    if error := detail.get("error") or detail.get("diagnostics") or detail.get("problems"):
+        return str(error)[:300]
+    for level in detail.get("levels") or []:
+        if isinstance(level, dict) and level.get("errors"):
+            return str(level["errors"][0])[:300]
+    if "levels" in detail:
+        return "量測缺漏或未全部成功"
+    return str(detail.get("errors") or detail.get("state") or "詳見該輪驗收報告")[:300]
+
+
 def render(reports: list[dict]) -> str:
     out = [
         "# Gap report：vLLM 在各 GPU 上的實際狀況",
@@ -37,6 +50,10 @@ def render(reports: list[dict]) -> str:
             out.append(f"- run_id：`{run_id}`")
         out.append(f"- 選取範圍：{selection_text(r)}")
         out.extend(gpu_rows(r))
+        for item in r["results"]:
+            if item["status"] == "fail" and item["id"] != "preflight.gpu":
+                reason = _failure_reason(item["detail"]).replace("\n", " ")
+                out.append(f"- `{item['id']}` 失敗，{reason}")
         out.append("")
         if rows := server_rows(r):
             out += ["### 哪些組合跑得起來", "", *rows, ""]

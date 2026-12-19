@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import re
 from dataclasses import dataclass, field
@@ -60,6 +61,26 @@ class FixtureSet:
     metrics_after: str | None
 
 
+def _check_entry(index: Path, item: dict, case: dict) -> None:
+    request = case.get("request") if isinstance(case, dict) else None
+    response = case.get("response") if isinstance(case, dict) else None
+    if not (
+        isinstance(request, dict)
+        and isinstance(request.get("method"), str)
+        and request["method"]
+        and isinstance(request.get("path"), str)
+        and request["path"].startswith("/")
+        and isinstance(response, dict)
+        and isinstance(response.get("status"), int)
+        and response["status"] == item.get("status")
+        and response["status"] // 100 in (2, 4)
+        and case.get("id") == item["id"]
+        and case.get("expect") in ("ok", "any", "error")
+        and case["expect"] == item.get("expect")
+    ):
+        raise ValueError(f"{index} 的 {item['id']} 缺少有效的 request、response 或與索引不符")
+
+
 def fixture_sets(root: Path = FIXTURE_ROOT, *, allow_invalid: bool = False) -> list[FixtureSet]:
     out = []
     for index in sorted(root.glob("**/index.json")):
@@ -68,7 +89,9 @@ def fixture_sets(root: Path = FIXTURE_ROOT, *, allow_invalid: bool = False) -> l
         for item in summary.get("index", []):
             path = index.parent / f"{item['id']}.json"
             if path.exists():
-                cases[item["id"]] = json.loads(path.read_text())
+                case = json.loads(path.read_text())
+                _check_entry(index, item, case)
+                cases[item["id"]] = case
         if not cases or len(cases) != len(summary["index"]) or len(cases) != summary.get("cases"):
             raise ValueError(f"{index} 錄製資料不完整")
         invalid = summary.get("invalid") or summary.get("unexpected")
@@ -196,6 +219,10 @@ class ReplayEngine:
 
     def __init__(self, tok):
         self.tok = tok
+        # 重播已解碼的模型輸出時不能再做 NFC，否則會改掉原文的 Unicode 碼位。
+        # 只調整重播專用的副本，保留 server 處理輸入的 tokenizer 設定。
+        self.output_encoder = copy.deepcopy(tok.hf.backend_tokenizer)
+        self.output_encoder.normalizer = None
         self.script: Script | None = None
 
     def start(self, loop=None):
@@ -214,7 +241,7 @@ class ReplayEngine:
         eos = self.tok.eos_token_id
         if s is None:
             return _ReplayStream(prompt_ids, [eos], "stop")
-        tokens = self.tok.encode(s.text, add_special_tokens=False)
+        tokens = self.output_encoder.encode(s.text, add_special_tokens=False).ids
         if s.engine_reason == "stop":
             tokens.append(eos)
         if not tokens:

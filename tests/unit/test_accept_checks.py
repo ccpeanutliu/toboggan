@@ -79,6 +79,12 @@ _DONE = "data: [DONE]\n\n"
     ("text", "problem"),
     [
         (_CHUNK + _DONE, None),
+        (_CHUNK.replace('"stop"', '"abort"') + _DONE, "finish_reason"),
+        (_CHUNK.replace('""', '"a\u2028b"') + _DONE, None),
+        (_CHUNK.rstrip() + "\n" + _DONE, "SSE"),
+        (_CHUNK + _CHUNK + _DONE, "finish"),
+        (_CHUNK + 'data: {"choices":[{"index":1,"delta":{}}]}\n\n' + _DONE, "finish"),
+        (_CHUNK + 'data: {"choices":[],"usage":{"completion_tokens":1}}\n\n' + _DONE, None),
         ((_CHUNK + _DONE).replace("\n", "\r\n"), None),
         (_CHUNK + 'data: {"usage": {}}\n\n', "DONE"),
         (_CHUNK + "data: [DON", "DONE"),
@@ -222,3 +228,12 @@ def test_gpu_second_device_failure_keeps_first_result(gpu_mock):
     assert detail["cuda_devices"][0]["compute_verified"]
     assert not detail["cuda_devices"][1]["compute_verified"]
     assert "cuda:1" in detail["error"]
+
+
+@pytest.mark.parametrize("card", [None, {}, {"id": ""}, {"id": "test", "max_model_len": "broken"}])
+def test_invalid_model_list_is_not_a_reference(monkeypatch, tmp_path, card):
+    response = httpx.Response(200, json={"data": [card]})
+    summary = _record(
+        monkeypatch, tmp_path, [Case("models", "/v1/models")], {"/v1/models": response}
+    )
+    assert summary["invalid"] == ["models"]

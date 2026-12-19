@@ -42,20 +42,46 @@ def server_rows(report: dict) -> list[str]:
     return rows if len(rows) > 2 else []
 
 
+def _measurement(value: object) -> bool:
+    return type(value) in (float, int) and math.isfinite(value) and value >= 0
+
+
+def _valid_level(level: dict) -> bool:
+    if not isinstance(level, dict):
+        return False
+    for key in ("ttft_ms", "tpot_ms"):
+        dist = level.get(key)
+        if dist is not None and (not isinstance(dist, dict) or not _measurement(dist.get("p50"))):
+            return False
+    ok = level.get("ok")
+    rate = level.get("output_tokens_per_s")
+    return (
+        isinstance(ok, int)
+        and ok > 0
+        and ok == level.get("requests")
+        and level.get("failed") == 0
+        and _measurement(rate)
+        and rate > 0
+        and isinstance(level.get("workload"), str)
+        and bool(level["workload"])
+        and _measurement(level.get("prompt_tokens_mean"))
+        and isinstance(level.get("concurrency"), int)
+        and level["concurrency"] > 0
+        and {"ttft_ms", "tpot_ms"} <= level.keys()
+    )
+
+
 def bench_succeeded(detail: dict) -> bool:
     """每個並發級別都要有 request，且全部成功，才可採用這組數字。"""
     levels = detail.get("levels")
-    if not levels or detail.get("server_died") or detail.get("partial"):
+    if (
+        not isinstance(levels, list)
+        or not levels
+        or detail.get("server_died")
+        or detail.get("partial")
+    ):
         return False
-    return all(
-        (level.get("ok") or 0) > 0
-        and level["ok"] == level.get("requests")
-        and level.get("failed") == 0
-        and (rate := level.get("output_tokens_per_s")) is not None
-        and math.isfinite(rate)
-        and rate > 0
-        for level in levels
-    )
+    return all(_valid_level(level) for level in levels)
 
 
 def bench_rows(report: dict) -> list[str]:

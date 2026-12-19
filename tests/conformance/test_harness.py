@@ -14,7 +14,7 @@ import uvicorn
 
 from engine.frontend.tokenizer import Tokenizer
 from engine.server.app import build_app
-from tests.conformance.harness import fixture_sets, replay
+from tests.conformance.harness import ReplayEngine, Script, fixture_sets, replay
 from tests.server.conftest import make_server
 from tools.record.recorder import record
 
@@ -25,6 +25,8 @@ MODEL = "Qwen/Qwen3.8-27B"
 def recorded(tmp_path_factory, tiny_model, tiny_tok, tiny_qwen3_8):
     server = make_server(tiny_model, tiny_tok, tiny_qwen3_8, max_model_len=2048, served_names=[MODEL],
                          reasoning_parser="qwen3", tool_parser="qwen3_coder")  # fmt: skip
+    # 固定測試 server 的亂數來源，chat_no_sampling_params 仍不傳 seed。
+    server.engine.engine.sampler.generator.manual_seed(0)
     uv = uvicorn.Server(
         uvicorn.Config(build_app(server), host="127.0.0.1", port=0, log_level="warning")
     )
@@ -119,12 +121,54 @@ def test_stream_shape_change_is_caught(recorded, tmp_path, tiny_qwen3_8):
 
 @pytest.mark.parametrize("issue", ["invalid", "unexpected", "missing", "empty"])
 def test_bad_recording_is_not_a_reference(tmp_path, issue):
-    summary = {"cases": 1, "index": [{"id": "chat"}], "invalid": [], "unexpected": []}
+    item = {"id": "chat", "status": 200, "expect": "ok"}
+    summary = {"cases": 1, "index": [item], "invalid": [], "unexpected": []}
     if issue == "empty":
         summary.update(cases=0, index=[])
     elif issue != "missing":
-        (tmp_path / "chat.json").write_text("{}")
+        case = {
+            "id": "chat",
+            "expect": "ok",
+            "request": {"method": "GET", "path": "/health"},
+            "response": {"status": 200},
+        }
+        (tmp_path / "chat.json").write_text(json.dumps(case))
         summary[issue] = ["chat"]
     (tmp_path / "index.json").write_text(json.dumps(summary))
     with pytest.raises(ValueError, match="index.json"):
         fixture_sets(tmp_path)
+
+
+@pytest.mark.parametrize("issue", ["empty_case", "request", "response", "status", "id", "valid"])
+def test_import_checks_each_case_against_its_index(tmp_path, issue):
+    item = {"id": "health", "status": 200, "expect": "ok"}
+    case = {
+        "id": "health",
+        "expect": "ok",
+        "request": {"method": "GET", "path": "/health"},
+        "response": {"status": 200},
+    }
+    if issue == "empty_case":
+        case.clear()
+    elif issue in ("request", "response", "id"):
+        del case[issue]
+    elif issue == "status":
+        case["response"]["status"] = 500
+    (tmp_path / "index.json").write_text(json.dumps({"cases": 1, "index": [item]}))
+    (tmp_path / "health.json").write_text(json.dumps(case))
+    if issue == "valid":
+        assert fixture_sets(tmp_path)[0].cases == {"health": case}
+    else:
+        with pytest.raises(ValueError, match="health"):
+            fixture_sets(tmp_path)
+
+
+def test_replay_preserves_decomposed_unicode(tiny_qwen3_8):
+    tok = Tokenizer(tiny_qwen3_8)
+    text = "u\u030a"
+    before = tok.encode(text)
+    engine = ReplayEngine(tok)
+    assert tok.encode(text) == before
+    engine.script = Script(text, "length", False)
+    stream = engine.submit([1], None)
+    assert tok.decode(stream.tokens) == text
