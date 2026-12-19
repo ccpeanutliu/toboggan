@@ -459,11 +459,18 @@ def _run_fingerprint(
     """決定 golden 內容的所有東西。任何一項不同，之前存下來的結果就不能沿用。"""
     here = Path(__file__).parent
     config_path = model_path / "config.json"
+    # 每次載入模型只雜湊一次，所有 prompt 共用。分片索引也會改變實際載入的權重。
+    shards = sorted(model_path.glob("*.safetensors"))
+    if not shards:
+        raise GoldenError("沒有可驗證的 safetensors 權重，無法產生 golden")
+    index = model_path / "model.safetensors.index.json"
+    if index.is_file():
+        shards.append(index)
     return {
         "schema": SCHEMA,
         "sources": {name: sha256_file(here / name) for name in _GOLDEN_SOURCES},
         "model_config_sha256": sha256_file(config_path) if config_path.is_file() else None,
-        "weights": sorted((p.name, p.stat().st_size) for p in model_path.glob("*.safetensors")),
+        "weights": {p.name: sha256_file(p) for p in shards},
         "dtype": dtype,
         "options": opts.__dict__,
         "gdn_impl": golden.get("gdn_impl", "torch"),
@@ -538,6 +545,7 @@ def generate(
         "model": model_name,
         "model_path": str(model_path),
         "config_sha256": run_fingerprint["model_config_sha256"],
+        "weights_sha256": run_fingerprint["weights"],
         "model_class": type(model).__name__,
         "tokenizer_class": type(tokenizer).__name__,
         "num_layers": capture.num_layers,

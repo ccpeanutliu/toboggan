@@ -3,7 +3,7 @@
 輸出目錄：
   <out>/<case_id>.json    request、狀態碼、header、body；streaming 另存原始 SSE 與逐筆事件
   <out>/metrics_before.txt、metrics_after.txt
-  <out>/index.json        摘要與意外的狀態碼
+  <out>/index.json        摘要、意外的狀態碼與驗收失敗原因
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from pathlib import Path
 
 import httpx
 
-from tools.common.sse import DONE, iter_data
+from tools.common.sse import DONE, parse_data_line
 from tools.common.version import read_version
 from tools.record.cases import Case, build_cases
 
@@ -28,7 +28,93 @@ def _unexpected(case: Case, status: int | None) -> bool:
         return not 200 <= status < 300
     if case.expect == "error":
         return not 400 <= status < 500
-    return False
+    return not (200 <= status < 300 or 400 <= status < 500)
+
+
+def _reject_constant(value: str) -> None:
+    # json.loads 預設也接受 JSON 規格以外的 NaN 和 Infinity。
+    raise ValueError(value)
+
+
+def _parse_stream(text: str) -> tuple[list, str | None]:
+    """保留出錯後的所有事件。只有原始 data: [DONE] 能結束串流。"""
+    events = []
+    done = False
+    terminated = False
+    finished = False
+    problem = None
+    for line in text.splitlines():
+        if done and not line:
+            terminated = True
+        if line.startswith("event:") and line[6:].strip() == "error":
+            problem = problem or "SSE error event"
+        data = parse_data_line(line)
+        if data is None:
+            continue
+        if done:
+            problem = problem or "SSE data after [DONE]"
+        if data == DONE:
+            done = True
+            events.append(DONE)
+            continue
+        try:
+            event = json.loads(data, parse_constant=_reject_constant)
+        except ValueError:
+            event = {"_unparsed": data}
+            problem = problem or "invalid SSE JSON"
+        events.append(event)
+        if not isinstance(event, dict):
+            problem = problem or "expected SSE JSON object"
+        elif "error" in event or event.get("type") == "error" or event.get("object") == "error":
+            problem = problem or "SSE error chunk"
+        elif "choices" in event:
+            choices = event["choices"]
+            if not isinstance(choices, list) or any(not isinstance(c, dict) for c in choices):
+                problem = problem or "invalid SSE choices"
+                continue
+            for choice in choices:
+                if not isinstance(choice.get("delta"), dict) and not isinstance(
+                    choice.get("text"), str
+                ):
+                    problem = problem or "missing SSE delta or text"
+                reason = choice.get("finish_reason")
+                if reason is not None:
+                    if not isinstance(reason, str) or not reason or reason == "error":
+                        problem = problem or "invalid SSE finish_reason"
+                    finished = True
+        elif "usage" not in event:
+            problem = problem or "missing SSE choices"
+    if not done:
+        problem = f"{problem}, missing [DONE]" if problem else "missing [DONE]"
+    elif not terminated:
+        problem = problem or "truncated SSE [DONE] event"
+    elif len(events) == 1:
+        problem = problem or "empty SSE stream"
+    elif not finished:
+        problem = problem or "missing SSE finish_reason"
+    return events, problem
+
+
+def _check_body(path: str, body: object) -> str | None:
+    if path == "/v1/models":
+        models = body.get("data") if isinstance(body, dict) else None
+        return None if isinstance(models, list) and models else "invalid model list"
+    if path not in ("/v1/completions", "/v1/chat/completions"):
+        return None
+    choices = body.get("choices") if isinstance(body, dict) else None
+    if not isinstance(choices, list) or not choices or "error" in body:
+        return "invalid completion response"
+    for choice in choices:
+        if not isinstance(choice, dict):
+            return "invalid completion choice"
+        reason = choice.get("finish_reason")
+        if not isinstance(reason, str) or not reason or reason == "error":
+            return "invalid completion finish_reason"
+        if path == "/v1/completions" and not isinstance(choice.get("text"), str):
+            return "missing completion text"
+        if path == "/v1/chat/completions" and not isinstance(choice.get("message"), dict):
+            return "missing chat message"
+    return None
 
 
 def _send(client: httpx.Client, base_url: str, case: Case) -> dict:
@@ -46,20 +132,21 @@ def _send(client: httpx.Client, base_url: str, case: Case) -> dict:
         "headers": {k: response.headers[k] for k in _KEEP_HEADERS if k in response.headers},
         "elapsed_s": round(time.perf_counter() - started, 3),
     }
-    content_type = response.headers.get("content-type", "")
-    if "text/event-stream" in content_type:
-        events = []
-        for data in iter_data(iter(text.splitlines())):
-            try:
-                events.append(DONE if data == DONE else json.loads(data))
-            except json.JSONDecodeError:
-                events.append({"_unparsed": data})
+    content_type = response.headers.get("content-type", "").partition(";")[0].strip().lower()
+    if content_type == "text/event-stream":
+        events, problem = _parse_stream(text)
         record |= {"raw": text, "events": events}
     else:
+        problem = "expected SSE response"
         try:
             record["body"] = response.json()
         except (json.JSONDecodeError, UnicodeDecodeError):
             record["body_text"] = text
+    if response.is_success and case.expect == "ok":
+        if case.stream and problem:
+            record["stream_error"] = problem
+        elif not case.stream and (error := _check_body(case.path, record.get("body"))):
+            record["response_error"] = error
     return record
 
 
@@ -98,6 +185,7 @@ def record(
     out_dir.mkdir(parents=True, exist_ok=True)
     cases = build_cases(model, profile)
     index = []
+    diagnostics = {}
     # trust_env=False：打的是本機，不能被環境裡的 http_proxy 帶去走 proxy
     with httpx.Client(timeout=httpx.Timeout(timeout_s, connect=30.0), trust_env=False) as client:
 
@@ -122,6 +210,15 @@ def record(
             except httpx.HTTPError as exc:
                 entry["error"] = f"{type(exc).__name__}: {exc}"
                 status = None
+            unexpected = _unexpected(case, status)
+            if unexpected:
+                diagnostics[case.id] = (
+                    entry.get("error") or f"HTTP {status}, expected {case.expect}"
+                )
+            elif problem := entry["response"].get("stream_error") or entry["response"].get(
+                "response_error"
+            ):
+                diagnostics[case.id] = problem
             (out_dir / f"{case.id}.json").write_text(
                 json.dumps(entry, ensure_ascii=False, indent=1)
             )
@@ -130,7 +227,7 @@ def record(
                     "id": case.id,
                     "status": status,
                     "expect": case.expect,
-                    "unexpected": _unexpected(case, status),
+                    "unexpected": unexpected,
                     "error": entry.get("error"),
                 }
             )
@@ -145,6 +242,8 @@ def record(
         "version": read_version(),
         "cases": len(index),
         "unexpected": [i["id"] for i in index if i["unexpected"]],
+        "invalid": list(diagnostics),
+        "diagnostics": diagnostics,
         "index": index,
     }
     (out_dir / "index.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1))

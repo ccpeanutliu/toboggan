@@ -60,7 +60,7 @@ class FixtureSet:
     metrics_after: str | None
 
 
-def fixture_sets(root: Path = FIXTURE_ROOT) -> list[FixtureSet]:
+def fixture_sets(root: Path = FIXTURE_ROOT, *, allow_invalid: bool = False) -> list[FixtureSet]:
     out = []
     for index in sorted(root.glob("**/index.json")):
         summary = json.loads(index.read_text())
@@ -69,6 +69,11 @@ def fixture_sets(root: Path = FIXTURE_ROOT) -> list[FixtureSet]:
             path = index.parent / f"{item['id']}.json"
             if path.exists():
                 cases[item["id"]] = json.loads(path.read_text())
+        if not cases or len(cases) != len(summary["index"]) or len(cases) != summary.get("cases"):
+            raise ValueError(f"{index} 錄製資料不完整")
+        invalid = summary.get("invalid") or summary.get("unexpected")
+        if invalid and not allow_invalid:
+            raise ValueError(f"{index} 含無效案例 {invalid}，請勿採用診斷用封存檔")
         metrics = index.parent / "metrics_after.txt"
         out.append(
             FixtureSet(

@@ -10,7 +10,7 @@ import json
 import sys
 from pathlib import Path
 
-from tools.accept.report import bench_rows, server_rows
+from tools.accept.report import bench_rows, gpu_rows, selection_text, server_rows
 
 
 def render(reports: list[dict]) -> str:
@@ -20,27 +20,23 @@ def render(reports: list[dict]) -> str:
         "這份文件由 `python -m tools.accept.gap_report` 從 `reports/` 的報告產生，不要手改。",
         "數字與結論都來自下列報告；沒有對應報告的 GPU 一律視為未驗證。",
         "",
-        "| GPU | 報告的程式碼版本 | 時間（UTC） | 通過 / 失敗 / 略過 |",
-        "| --- | --- | --- | --- |",
+        "| GPU | run_id | 報告的程式碼版本 | 時間（UTC） | 通過 / 失敗 / 略過 |",
+        "| --- | --- | --- | --- | --- |",
     ]
     for r in reports:
         v, s = r["version"], r["summary"]
         dirty = "（dirty）" if v.get("dirty") else ""
         out.append(
-            f"| {r['gpu_label']} | `{str(v.get('commit'))[:12]}`{dirty} | {r['finished_at'] or '沒有跑完'} "
+            f"| {r['gpu_label']} | `{r.get('run_id') or '未記錄'}` | `{str(v.get('commit'))[:12]}`{dirty} | {r['finished_at'] or '沒有跑完'} "
             f"| {s['pass']} / {s['fail']} / {s['skip']} |"
         )
     out.append("")
     for r in reports:
-        scope = (
-            "" if not (r.get("selection") or {}).get("only") else f"，只跑 {r['selection']['only']}"
-        )
-        out += [f"## {r['gpu_label']}（{r['started_at']}{scope}）", ""]
-        gpu = next((x for x in r["results"] if x["id"] == "preflight.gpu"), None)
-        for g in (gpu or {}).get("detail", {}).get("gpus", []):
-            out.append(
-                f"- GPU {g['index']}：{g['name']}，{g['memory_mib']} MiB，driver {g['driver']}，{g.get('arch', '架構未知')}"
-            )
+        out += [f"## {r['gpu_label']}（{r['started_at']}）", ""]
+        if run_id := r.get("run_id"):
+            out.append(f"- run_id：`{run_id}`")
+        out.append(f"- 選取範圍：{selection_text(r)}")
+        out.extend(gpu_rows(r))
         out.append("")
         if rows := server_rows(r):
             out += ["### 哪些組合跑得起來", "", *rows, ""]

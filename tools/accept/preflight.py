@@ -99,43 +99,75 @@ def check_docker(servers: list[dict]) -> tuple[str, dict]:
 
 
 def check_gpu(required: bool) -> tuple[str, dict]:
-    detail: dict = {"platform": platform.platform(), "python": platform.python_version()}
+    """分開記錄驅動清單和 PyTorch 可見裝置，CUDA_VISIBLE_DEVICES 可能改變編號。"""
+    detail: dict = {
+        "platform": platform.platform(),
+        "python": platform.python_version(),
+        "required": required,
+    }
+    unsupported = "fail" if required else "skip"
     smi = shutil.which("nvidia-smi")
     if smi is None:
-        detail["error"] = "找不到 nvidia-smi"
-        return ("fail" if required else "skip"), detail
+        return unsupported, detail | {"error": "找不到 nvidia-smi"}
     query = "index,name,memory.total,driver_version"
-    proc = subprocess.run(
-        [smi, f"--query-gpu={query}", "--format=csv,noheader,nounits"],
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
-    )
-    if proc.returncode != 0:
-        detail["error"] = (proc.stderr or proc.stdout)[-2000:]
-        return ("fail" if required else "skip"), detail
-    gpus = []
-    for line in proc.stdout.strip().splitlines():
-        index, name, memory, driver = (part.strip() for part in line.split(","))
-        gpus.append(
-            {"index": int(index), "name": name, "memory_mib": int(memory), "driver": driver}
+    try:
+        proc = subprocess.run(
+            [smi, f"--query-gpu={query}", "--format=csv,noheader,nounits"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
         )
+        detail["smi_returncode"] = proc.returncode
+        if proc.returncode != 0:
+            output = (proc.stderr or proc.stdout)[-2000:]
+            return unsupported, detail | {"error": f"nvidia-smi 失敗：{output}"}
+        gpus = []
+        for line in proc.stdout.strip().splitlines():
+            index, name, memory, driver = (part.strip() for part in line.split(","))
+            gpus.append(
+                {"index": int(index), "name": name, "memory_mib": int(memory), "driver": driver}
+            )
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        return unsupported, detail | {"error": f"nvidia-smi：{type(exc).__name__}: {exc}"}
     detail["gpus"] = gpus
+    if not gpus:
+        return unsupported, detail | {"error": "nvidia-smi 沒有列出 GPU"}
+
+    stage = "torch.cuda"
     try:
         import torch
 
         detail["torch_cuda_available"] = torch.cuda.is_available()
         detail["torch_cuda_version"] = torch.version.cuda
-        if torch.cuda.is_available():
-            for gpu in gpus:
-                if gpu["index"] < torch.cuda.device_count():
-                    major, minor = torch.cuda.get_device_capability(gpu["index"])
-                    gpu["arch"] = f"sm{major}{minor}"
+        if not detail["torch_cuda_available"]:
+            return unsupported, detail | {"error": "torch.cuda.is_available() 為 False"}
+        count = torch.cuda.device_count()
+        detail["torch_cuda_device_count"] = count
+        if count <= 0:
+            return unsupported, detail | {"error": "PyTorch 沒有可見的 CUDA 裝置"}
+        detail["cuda_devices"] = []
+        detail["compute_probe"] = "torch.ones(1, device=device).add(1).item() == 2"
+        for index in range(count):
+            device = f"cuda:{index}"
+            probe = {"device": device, "compute_verified": False}
+            detail["cuda_devices"].append(probe)
+            stage = f"{device} capability"
+            major, minor = torch.cuda.get_device_capability(index)
+            if major <= 0 or minor < 0:
+                raise ValueError(f"無效的 compute capability：{major}.{minor}")
+            probe["arch"] = f"sm{major}{minor}"
+            stage = f"{device} allocation"
+            value = torch.ones(1, device=device)
+            stage = f"{device} compute"
+            result = value.add(1).item()  # 讀回結果，讓非同步運算錯誤在這裡浮現
+            if result != 2:
+                raise ValueError(f"預期 2，得到 {result}")
+            probe["compute_verified"] = True
     except Exception as exc:  # noqa: BLE001
         detail["torch_error"] = f"{type(exc).__name__}: {exc}"
-    ok = bool(gpus) and detail.get("torch_cuda_available") is True
-    return ("pass" if ok or not required else "fail"), detail
+        return unsupported, detail | {"error": f"{stage}: {detail['torch_error']}"}
+    return "pass", detail
 
 
 def check_imports() -> tuple[str, dict]:
@@ -170,20 +202,6 @@ def parse_sha256_list(text: str) -> dict[str, str]:
 
 
 _BROKEN_SYMLINK_HINT = "這些檔案是 symlink，指向的檔案讀不到。在容器裡執行時，把實際存放的目錄加進設定檔的 run.extra_mounts"
-
-
-def _hash_weights(files: list[Path], cache_path: Path) -> dict:
-    """權重的 sha256。很慢，所以用（檔名、大小、mtime）當 key 快取在 work_dir。"""
-    cache = json.loads(cache_path.read_text()) if cache_path.is_file() else {}
-    out = {}
-    for f in files:
-        stat = f.stat()
-        key = f"{f.name}:{stat.st_size}:{int(stat.st_mtime)}"
-        if key not in cache:
-            cache[key] = sha256_file(f)
-            cache_path.write_text(json.dumps(cache, indent=1))
-        out[f.name] = cache[key]
-    return out
 
 
 def check_weights(name: str, model: dict, work_dir: Path, do_hash: bool) -> tuple[str, dict]:
@@ -223,9 +241,10 @@ def check_weights(name: str, model: dict, work_dir: Path, do_hash: bool) -> tupl
     if not shards:
         return "fail", detail | {"error": "沒有 .safetensors 檔"}
     problems = []
-    if do_hash:
-        work_dir.mkdir(parents=True, exist_ok=True)
-        hashes = _hash_weights(shards, work_dir / f"weights-sha256-{name}.json")
+    # 換 revision 或搬移快照時，檔名、大小、mtime 可以完全相同。
+    # 指定比對清單時，即使關閉一般雜湊紀錄也必須驗證內容。
+    if do_hash or model.get("expected_sha256_file"):
+        hashes = {shard.name: sha256_file(shard) for shard in shards}
         detail["sha256"] = hashes
         if expected_file := model.get("expected_sha256_file"):
             expected = parse_sha256_list(Path(expected_file).read_text())

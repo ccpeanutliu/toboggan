@@ -1,39 +1,19 @@
-# 目前交接 · Mac 複核第一輪架構審查
+# 目前交接 · M3.5-A 驗收工具
 
-2026-12-17 · Windows Codex → Mac Codex · **下一步只做 CPU 複核，先不改 engine。**
+2026-12-20。基準為 `main` 的 `35318e2511c6499c102bca399bf5d2bf0bd40d76`，開發分支為 `feat/m35a-acceptance`。合併後從最新 `main` 接手。請先確認 `git status --short --branch`、`git rev-parse HEAD` 和 `git worktree list`。勿重設其他 checkout。
 
-## 目前位置
+- Windows [第一輪審查](audit/AUDIT.md) 已在 Mac CPU 複核。三方觀察與後續順序見 [M3.5 計畫](audit/2026-12-20-m35a.md)。
+- A1–A6 的實作、測試、[執行手冊](m0-runbook.md)與[開發日誌](devlog/2026-12-20-m35a.md)隨分支交付。工作區分工結果已整合，不需另套 patch。引擎和 bench client 未變更。
+- Mac CPU 完整測試 `384 passed, 1 skipped`。缺少真實 M0 fixture，實體 CUDA、27B、gateway 與 vLLM 效能未驗證。沒有待同步的實機資料。
+- 續跑前確認磁碟與 I/O 預算。權重依內容重算 SHA-256，舊指紋會失效。報告、封存檔與 golden 摘要用 run_id 關聯，失敗封存檔只供診斷。
 
-- 共用分支為 `main`。審查時的程式基準是 [648ee5565fa4120219daad38cd78435f97867b90](https://github.com/ccpeanutliu/toboggan/tree/648ee5565fa4120219daad38cd78435f97867b90)。文件提交會讓 HEAD 往前移。先比對相關程式碼，不要為了對齊 SHA 退回舊版本。
-- Windows 來源工作分支為 `audit/codex-648ee55`。交接所需的報告、重現程式和輸出都在這個 repo。沒有待套用的 engine 修改，不需另匯入先前的 ZIP 或 patch。WSL 原 checkout 的未提交變更不在審查基準內。
-- Codex 在 Windows CPU 用模擬模型、HTTP 串流和 GPU 探測重現五項現象，選定測試 34 項通過。[審查報告](audit/AUDIT.md) · [原始輸出](audit/evidence.txt) · [環境與指令](devlog/2026-12-17-architecture-audit.md)。
-- 尚未取得 Claude、Gemini 的獨立複核結果。Mac 複核、完整 pytest、正式模型與 GPU 效能仍待驗證。Mac 不依賴 Herdr、Windows 掛載或 GPU。
-
-## 在 Mac 的第一個任務
-
-先依 [AGENTS.md](../AGENTS.md) 確認目錄、現行目標與工作狀態。使用 repo 根目錄的既有 Python 3.12 環境。若有本機修改，保留它們並標明與基準的差異。檢查[腳本](audit/repro.py)後，執行以下指令。
+在已安裝鎖定依賴的 Python 3.12 環境執行以下檢查。
 
 ```sh
-git status --short --branch
-git rev-parse HEAD
-git diff --stat 648ee5565fa4120219daad38cd78435f97867b90 -- engine tools tests pyproject.toml uv.lock
 export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
-.venv/bin/python -B docs/audit/repro.py
-.venv/bin/python -B -m pytest -p no:cacheprovider -q tests/unit/test_scheduler.py tests/unit/test_cache_manager.py tests/unit/test_bench.py tests/unit/test_sampler.py --tb=short
+python -B -m pytest -p no:cacheprovider -q -rs --tb=short
+ruff check --no-cache .
+ruff format --check --no-cache .
 ```
 
-腳本斷言描述當時的異常。若中途失敗，查明原因並分開核對其餘案例。禁止把未執行項目當作通過。不同機器的模擬運算時間可以不同。
-
-| 順序 | 待核對的觀察 | 起點 |
-| --- | --- | --- |
-| 1 | 有 usage 但缺少 DONE 仍成功。區分首個事件、可見文字與完整結尾，增查尾段錯誤 | [bench client](../tools/bench/client.py)、[accept](../tools/accept/pipeline.py) |
-| 2 | 單 token 請求的模擬 forward 被算進排隊時間 | [AsyncEngine](../engine/server/async_engine.py)、[metrics](../engine/server/metrics.py) |
-| 3 | GPU 選填時的 pass 無法證明 CUDA 可用 | [preflight](../tools/accept/preflight.py)、[對應測試](../tests/unit/test_accept.py) |
-| 4 | 批次第二筆錯誤後，第一筆被下一次 generate 執行 | [LLMEngine](../engine/core/engine.py) |
-| 5 | 連續 64 條短請求使既有對話停在 1 token。單條長 prompt 還能超過 prefill 預算 | [Scheduler](../engine/core/scheduler.py) |
-
-逐項回報「已重現」「此版未重現」「僅靜態確認」或「受阻」，附實際版本、檔案與行號、指令、差異、最小回歸案例及建議的修復順序。先在對話交付複核結果，不自行提交修補。
-
-## 下次換機
-
-用新的工作摘要取代本頁的目前位置和第一個任務。記錄日期、交接方向、分支、基準 SHA、已同步及未同步的變更、實測指令與結果、尚未驗證項目、下一個可執行任務及其驗收方式。保留長期決策在 [CONTEXT.md](CONTEXT.md)，歷史細節移到[日誌](devlog/README.md)。
+下一步從 `tests/unit/test_bench.py` 開始 M3.5-B。先讓遺失 DONE、尾段錯誤與零 token 的案例重現，再改 `tools/bench/client.py`。保留合法的空文字與多 token chunk 測試。分開討論首個事件、可見文字和實際 token 的量測，避免把資料不足的值當作效能證據。

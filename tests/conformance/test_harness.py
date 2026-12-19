@@ -48,7 +48,8 @@ def recorded(tmp_path_factory, tiny_model, tiny_tok, tiny_qwen3_8):
 
 
 def run(root, tok):
-    [fs] = fixture_sets(root)
+    # 自錄測試刻意包含超出 tiny 詞表的 request，需比對失敗內容。
+    [fs] = fixture_sets(root, allow_invalid=True)
     reports, _ = replay(fs, tok)
     return {r.case: r.problems for r in reports}
 
@@ -114,3 +115,16 @@ def test_stream_shape_change_is_caught(recorded, tmp_path, tiny_qwen3_8):
     root = _edit(recorded, "chat_stream", drop_role_chunk, tmp_path / "s")
     probs = run(root, Tokenizer(tiny_qwen3_8))["chat_stream"]
     assert any("chunk 順序" in p for p in probs)
+
+
+@pytest.mark.parametrize("issue", ["invalid", "unexpected", "missing", "empty"])
+def test_bad_recording_is_not_a_reference(tmp_path, issue):
+    summary = {"cases": 1, "index": [{"id": "chat"}], "invalid": [], "unexpected": []}
+    if issue == "empty":
+        summary.update(cases=0, index=[])
+    elif issue != "missing":
+        (tmp_path / "chat.json").write_text("{}")
+        summary[issue] = ["chat"]
+    (tmp_path / "index.json").write_text(json.dumps(summary))
+    with pytest.raises(ValueError, match="index.json"):
+        fixture_sets(tmp_path)

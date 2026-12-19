@@ -16,6 +16,7 @@
 
 ## 清單
 
+- [2026-12-20：M3.5-A 驗收與產物追溯](2026-12-20-m35a.md)
 - [2026-12-17：跨機交接與共用專案上下文](2026-12-17-project-handoff.md)
 - [2026-12-17：Git worktree 隔離與架構審查](2026-12-17-architecture-audit.md)
 - [2026-12-09：M3 OpenAI 相容 server](2026-12-09-m3-openai-server.md)

@@ -1,4 +1,4 @@
-"""把驗收結果寫成 report-<commit>-<gpu>-<開始時間>.json 與同名的 .md。
+"""把驗收結果寫成 report-<commit>-<gpu>-<開始時間>-<run_id>.json 與同名的 .md。
 
 報告要小到能帶出隔離環境，而且一份就要能定位問題：每項失敗都附 log 尾段。
 """
@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 
 from tools.common.version import short_commit
@@ -41,7 +42,25 @@ def server_rows(report: dict) -> list[str]:
     return rows if len(rows) > 2 else []
 
 
+def bench_succeeded(detail: dict) -> bool:
+    """每個並發級別都要有 request，且全部成功，才可採用這組數字。"""
+    levels = detail.get("levels")
+    if not levels or detail.get("server_died") or detail.get("partial"):
+        return False
+    return all(
+        (level.get("ok") or 0) > 0
+        and level["ok"] == level.get("requests")
+        and level.get("failed") == 0
+        and (rate := level.get("output_tokens_per_s")) is not None
+        and math.isfinite(rate)
+        and rate > 0
+        for level in levels
+    )
+
+
 def bench_rows(report: dict) -> list[str]:
+    if report.get("partial") or not report.get("finished_at"):
+        return []
     rows = [
         "| 啟動組合 | workload | 並發 | 成功 / 總數 | 輸出 tok/s | TTFT p50 (ms) | TPOT p50 (ms) | 輸入 token 平均 |",
         "| --- | --- | --- | --- | --- | --- | --- | --- |",
@@ -49,8 +68,10 @@ def bench_rows(report: dict) -> list[str]:
     for item in report["results"]:
         if not (item["id"].startswith("server.") and item["id"].endswith(".bench")):
             continue
+        if item["status"] != "pass" or not bench_succeeded(item["detail"]):
+            continue
         name = item["id"][len("server.") : -len(".bench")]
-        for level in item["detail"].get("levels", []):
+        for level in item["detail"]["levels"]:
             rows.append(
                 f"| {name} | {level['workload']} | {level['concurrency']} | {level['ok']} / {level['requests']} "
                 f"| {_num(level['output_tokens_per_s'])} | {_num((level['ttft_ms'] or {}).get('p50'))} "
@@ -59,26 +80,54 @@ def bench_rows(report: dict) -> list[str]:
     return rows if len(rows) > 2 else []
 
 
+def gpu_rows(report: dict) -> list[str]:
+    gpu = next(iter(_find(report, "preflight.gpu")), None)
+    if not gpu:
+        return []
+    detail = gpu["detail"]
+    rows = [f"- preflight.gpu {_MARK[gpu['status']]}"]
+    if detail.get("error"):
+        rows.append(f"- {detail['error']}")
+    for g in detail.get("gpus", []):
+        arch = f"，{g['arch']}" if g.get("arch") else ""
+        rows.append(
+            f"- GPU {g['index']} {g['name']}，{g['memory_mib']} MiB，driver {g['driver']}{arch}"
+        )
+    for device in detail.get("cuda_devices", []):
+        status = "已驗證" if device["compute_verified"] else "未驗證"
+        rows.append(f"- {device['device']} {device.get('arch', '')}，CUDA 運算{status}")
+    return rows
+
+
+def selection_text(report: dict) -> str:
+    selection = report.get("selection") or {}
+    scope = []
+    if selection.get("only"):
+        scope.append(f"`--only` 只跑 {selection['only']}")
+    if selection.get("skip"):
+        scope.append(f"`--skip` 略過 {selection['skip']}")
+    if not scope:
+        scope.append("全部")
+    if selection.get("no_resume"):
+        scope.append("`--no-resume` 重新產生 golden")
+    return "，".join(scope)
+
+
 def render_markdown(report: dict) -> str:
     v = report["version"]
     out = [
         f"# M0 驗收報告：{report['gpu_label']}",
         "",
+        f"- run_id：`{report.get('run_id') or '未記錄'}`",
         f"- 程式碼版本：`{v.get('commit')}`{'（dirty）' if v.get('dirty') else ''}，tree sha256 `{v.get('tree_sha256')}`",
         f"- 設定檔：`{report['config_file']}`（sha256 `{report['config_sha256'][:16]}…`）",
         f"- 時間：{report['started_at']} 到 {report['finished_at'] or '（沒有跑完）'}（UTC）",
-        f"- 選取範圍：{report.get('selection') or '全部'}",
+        f"- 選取範圍：{selection_text(report)}",
         f"- 結果：{report['summary']['pass']} 通過、{report['summary']['fail']} 失敗、{report['summary']['skip']} 略過",
         "",
     ]
-    gpu = next(iter(_find(report, "preflight.gpu")), None)
-    if gpu and gpu["detail"].get("gpus"):
-        out += ["## GPU", ""]
-        for g in gpu["detail"]["gpus"]:
-            out.append(
-                f"- GPU {g['index']}：{g['name']}，{g['memory_mib']} MiB，driver {g['driver']}，{g.get('arch', '架構未知')}"
-            )
-        out.append("")
+    if rows := gpu_rows(report):
+        out += ["## GPU", "", *rows, ""]
     imports = next(iter(_find(report, "preflight.imports")), None)
     if imports:
         versions = "、".join(f"{k} {v}" for k, v in imports["detail"].get("versions", {}).items())
@@ -104,6 +153,8 @@ def render_markdown(report: dict) -> str:
                 f"- `{item['id']}`：{d.get('cases')} 筆，封存檔 `{d.get('archive')}`"
                 f"（{d.get('archive_bytes')} bytes）。狀態碼與預期不同的案例：{d.get('unexpected') or '無'}"
             )
+            for case, problem in d.get("diagnostics", {}).items():
+                out.append(f"  - `{case}` {problem}")
             for warning in d.get("warnings") or []:
                 out.append(f"  - 注意：{warning}")
         out.append("")
@@ -167,9 +218,10 @@ def render_markdown(report: dict) -> str:
 
 
 def report_stem(report: dict) -> str:
-    """檔名帶開始時間：同一個 commit 在同一種 GPU 上重跑一部分時，不會蓋掉完整那一輪的報告。"""
+    """同一輪的進度與最終報告共用檔名，舊報告沿用原本的時間戳。"""
     stamp = report["started_at"].replace("-", "").replace(":", "").replace("+0000", "Z")
-    return f"report-{short_commit(report['version'])}-{report['gpu_label']}-{stamp}"
+    suffix = f"-{report['run_id']}" if report.get("run_id") else ""
+    return f"report-{short_commit(report['version'])}-{report['gpu_label']}-{stamp}{suffix}"
 
 
 def write_json(report: dict, report_dir: Path) -> Path:

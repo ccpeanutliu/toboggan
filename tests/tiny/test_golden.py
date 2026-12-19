@@ -278,3 +278,32 @@ def test_kernels_are_disabled_for_the_reference_path(tiny_qwen3_8, tmp_path, mon
     assert manifest["generation_defaults"]["top_k"] == 20  # 模型自己的預設值有被記下來
     with pytest.raises(Exception, match="gdn_impl"):
         generate(tiny_config(tiny_qwen3_8, tmp_path, gdn_impl="fast"), "tiny", "fp32")
+
+
+def test_resume_binds_to_weight_contents(tiny_qwen3_8, tmp_path):
+    """同名、同大小的另一版權重不能沿用舊 golden。"""
+    from tests.support.tiny import save_tiny
+    from tools.common.version import sha256_file
+
+    work = tmp_path / "work"
+    a = tiny_qwen3_8
+    b = save_tiny("qwen3_8", tmp_path / "other", seed=42)
+    shard = "model.safetensors"
+    assert (a / shard).stat().st_size == (b / shard).stat().st_size
+    assert sha256_file(a / shard) != sha256_file(b / shard)
+    assert sha256_file(a / "config.json") == sha256_file(b / "config.json")
+
+    def run(path, *, resume=True):
+        return generate(
+            tiny_config(path, work, max_new_tokens=4),
+            "tiny",
+            "fp32",
+            prompt_ids=["raw_short_en"],
+            resume=resume,
+        )["prompts"][0]
+
+    first, changed = run(a), run(b)
+    assert changed["resumed"] is False
+    assert changed["fingerprint"] != first["fingerprint"]
+    assert run(b)["resumed"] is True
+    assert changed["file_sha256"] == run(b, resume=False)["file_sha256"]

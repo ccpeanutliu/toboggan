@@ -4,13 +4,15 @@ M0 不寫 engine 程式碼，只拿事實：vLLM 在 A100 與 H100 上實際能�
 
 這份流程在 Mac 上用 tiny-config 模型與假 server 整條跑過（打包、解開、`./accept.sh`、產生報告）。環境包的 Docker image 與「在容器裡跑驗收」這一段另外在 Mac 的 Docker Desktop 上對真的 Docker 跑過，包含中止的各種情況（細節在 [devlog](devlog/2026-12-09-env-image.md)）。**在真實 GPU 環境還沒有跑過**：GPU、真的 Linux 主機、真的 vLLM image 這三樣都還沒有驗證到。
 
+目前優先驗收 Qwen3.8-27B。下方 Qwen4 範例保留供查閱，現行模型與驗收門檻見[現行目標](CONTEXT.md)。
+
 ## 一趟往返會產生什麼
 
 | 產出 | 位置 | 帶出來嗎 |
 | --- | --- | --- |
-| 驗收報告 `report-<commit>-<gpu>-<開始時間>.json` 與 `.md` | `reports/` | 帶出 |
-| Golden 摘要 `golden-summary-<model>-<dtype>.json` | `reports/` | 帶出 |
-| 相容性 fixture `fixtures-<啟動組合>.tar.gz` | `reports/` | 帶出 |
+| 驗收報告 `report-<commit>-<gpu>-<開始時間>-<run_id>.json` 與 `.md` | `reports/` | 帶出 |
+| Golden 摘要 `golden-summary-<model>-<dtype>-<run_id>.json` | `reports/` | 帶出 |
+| 相容性 fixture `fixtures-<啟動組合>-<run_id>.tar.gz` | `reports/` | 帶出 |
 | Golden 本體（每層 hidden state 等） | `<work_dir>/golden/` | 留在環境內 |
 | vLLM 與 golden 的完整 log | `<work_dir>/logs/` | 留在環境內；失敗項目的 log 尾段已經在報告裡 |
 
@@ -197,6 +199,10 @@ PYTHON=/path/to/env/bin/python ./accept.sh --config configs/m0.a100.toml
 
 單項失敗不會中斷。每完成一項就會更新報告的 `.json`，所以中途被終止（包含 `kill` 與 SSH 斷線）也會留下到那時為止的結果，報告裡 `partial` 會是 `true`；自己啟動的 server 也會被關掉。全部跑完才會產生 `.md`。有失敗項目時 `accept.sh` 的 exit code 是 1，被中斷是 130。
 
+GPU 探測會列出 driver 所見裝置，另按 PyTorch 的 CUDA 編號逐一配置、加一並讀回。兩種編號可能不同。無法驗證任一可見裝置時，`require_gpu = true` 會失敗，選填時會略過並留下原因。探測通過只代表簡單運算成功，模型與效能仍需另外驗收。
+
+啟用 `hash_weights` 時，每輪 preflight 都重新讀取分片。只要指定 `expected_sha256_file` 就會比對，即使關掉一般雜湊紀錄也一樣。Golden 每個 dtype 另讀一次權重，請把這段 I/O 算進執行時間。驗收期間保持模型目錄唯讀，同一個 work_dir 避免同時跑多輪，共用的 golden 本體與 log 會更新。
+
 打本機 server 的 request 一律不走 proxy，環境裡有設 `http_proxy` 也不受影響。
 
 ### 只重跑一部分
@@ -219,9 +225,9 @@ PYTHON=/path/to/env/bin/python ./accept.sh --config configs/m0.a100.toml
 ./run-in-env.sh --config configs/m0.a100.toml --only server.vllm-qwen38-bf16-tp1.bench
 ```
 
-每次執行都會產生一份新的報告，檔名帶開始時間，不會蓋掉之前的。`make gap-report` 會把 `reports/` 裡的每一份都列出來。Preflight 每次都會跑。
+每次執行都會產生一份新的報告，檔名帶開始時間與隨機 run_id。同一次執行的進度、最終報告、fixture 封存檔與 golden 摘要共用 run_id。`make gap-report` 會把 `reports/` 裡的每一份都列出來。Preflight 每次都會跑。
 
-Golden 重跑時會沿用已經完成的 prompt，但只在「指紋」相同時才沿用：golden 工具的原始碼、模型的 `config.json` 與權重檔清單、dtype、設定檔裡的 golden 選項、套件版本，任何一項變了就重算。資料檔的雜湊對不上（例如上次寫到一半被終止）也會重算。要無條件全部重算：
+Golden 重跑時會沿用已經完成的 prompt，但只在「指紋」相同時才沿用：golden 工具的原始碼、模型的 `config.json`、safetensors 分片與索引的 SHA-256、dtype、設定檔裡的 golden 選項、套件版本，任何一項變了就重算。資料檔的雜湊對不上（例如上次寫到一半被終止）也會重算。要無條件全部重算：
 
 ```bash
 ./run-in-env.sh --config configs/m0.a100.toml --only golden --no-resume
@@ -229,11 +235,18 @@ Golden 重跑時會沿用已經完成的 prompt，但只在「指紋」相同時
 
 ## 4. 帶出來之後
 
-把 `reports/` 裡的檔案放進 repo 的 `reports/`，fixture 解到 `tests/conformance/fixtures/`：
+把報告和對應檔案放進 repo 的 `reports/`。只匯入完整報告內標為 pass 的 fixture，先對照同一步驟的 `archive_sha256`。下例的三個變數取自同一份報告。
 
 ```bash
-tar -xzf reports/fixtures-<啟動組合>.tar.gz -C tests/conformance/fixtures/
+archive="reports/fixtures-${server:?}-${run_id:?}.tar.gz"
+dest="tests/conformance/fixtures/$run_id"
+printf '%s  %s\n' "${archive_sha256:?}" "$archive" | shasum -a 256 -c - &&
+  mkdir -p "$dest" && tar -xzf "$archive" -C "$dest"
 ```
+
+錄製失敗也保留封存檔供診斷。查 `index.json` 的 `invalid` 和 `diagnostics`，修正後重錄。預期成功的串流需收到正常 finish_reason 和完整的 `[DONE]`。預期錯誤的 request 接受 4xx，探索案例接受 2xx 或 4xx。正式比對會拒絕已標記無效、空白或缺件的錄製。
+
+Gap report 列出各輪範圍與失敗狀態。只有已結束的報告中，該組 bench 所有並發級別均有請求、全數成功且輸出吞吐有效，才會列入基準表。仍須核對硬體與 workload 才能做效能比較。
 
 產生 gap report：
 
