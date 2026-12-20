@@ -109,7 +109,11 @@ class CompletionStream:
             raise ValueError(f"SSE 事件不是合法 JSON（{exc}）：{_snippet(data)}") from None
         if not isinstance(event, dict):
             raise ValueError(f"SSE 事件必須是 JSON 物件：{_snippet(data)}")
-        if "error" in event or event.get("object") == "error" or event.get("type") == "error":
+        if (
+            event.get("error") is not None
+            or event.get("object") == "error"
+            or event.get("type") == "error"
+        ):
             # 串流中途出錯時狀態碼已經是 200，錯誤放在事件裡
             raise ValueError(f"串流中收到錯誤事件：{_snippet(data)}")
         if "choices" not in event:

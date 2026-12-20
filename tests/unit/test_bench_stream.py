@@ -275,3 +275,10 @@ def test_error_message_is_truncated():
     with pytest.raises(ValueError) as info:
         stream.feed(f"data: {{bad {huge}")
     assert len(str(info.value)) < 400
+
+
+def test_nullable_error_is_not_an_error_event():
+    payload = {"choices": [{"text": "x", "finish_reason": "stop"}], "error": None}
+    assert run(event(payload) + usage_event(1, 1) + DONE)[1] == (1, 1)
+    with pytest.raises(ValueError, match="錯誤事件"):
+        run(event(payload | {"error": {}}) + usage_event(1, 1) + DONE)
