@@ -157,3 +157,123 @@ def test_empty_text_chunks_still_count(fake_server):
     assert (level["ok"], level["failed"]) == (6, 0)
     assert level["empty_text_chunks"] == 6 * 12
     assert level["tpot_ms"]["p50"] > 1.5 and level["ttft_ms"]["p50"] > 1.5
+
+
+def _request(monkeypatch, frames, *, content_type="text/event-stream"):
+    import asyncio
+    from types import SimpleNamespace
+
+    import httpx
+
+    from tools.bench import client as bench
+
+    now = 0.0
+    monkeypatch.setattr(bench, "time", SimpleNamespace(perf_counter=lambda: now))
+
+    class Stream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            nonlocal now
+            for i, data in enumerate(frames, start=1):
+                now = float(i)
+                yield data if isinstance(data, bytes) else f"data: {data}\n\n".encode()
+            now = 20.0  # connection cleanup must not affect latency
+
+    async def execute():
+        def respond(request):
+            return httpx.Response(200, stream=Stream(), headers={"Content-Type": content_type})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            return await bench.one_request(client, "https://mock.invalid", {"max_tokens": 4})
+
+    return asyncio.run(execute())
+
+
+_EMPTY = '{"choices":[{"index":0,"text":"","finish_reason":null}]}'
+_END = '{"choices":[{"index":0,"text":"x","finish_reason":"length"}]}'
+_USAGE = '{"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":4}}'
+
+
+@pytest.mark.parametrize(
+    "frames",
+    [
+        [_END, _USAGE],
+        [_END, _USAGE, "[DONE]", '{"error":"late"}'],
+        [_END, _USAGE.replace(":4", ":0"), "[DONE]"],
+        [_EMPTY, _USAGE, "[DONE]"],
+        [_END, _USAGE, '{"error":"late"}', "[DONE]"],
+    ],
+)
+def test_invalid_stream_is_not_measurement(monkeypatch, frames):
+    result = _request(monkeypatch, frames)
+    assert not result.ok and result.status == 200 and result.error
+    summary = summarize([result], 1)
+    assert summary["failed"] == 1 and summary["output_tokens_per_s"] == 0
+    assert summary["ttft_ms"] is None and summary["tpot_ms"] is None
+
+
+def test_visible_text_is_separate_from_choice_and_done(monkeypatch):
+    r = _request(monkeypatch, [_EMPTY, _END, _USAGE, "[DONE]"])
+    assert r.ok and r.ttft_s == 1 and r.first_text_s == 2 and r.e2e_s == 4
+    assert r.tpot_s == pytest.approx(1 / 3)
+    empty = _request(monkeypatch, [_END.replace('"x"', '""'), _USAGE, "[DONE]"])
+    assert empty.ok and empty.first_text_s is None and empty.tpot_s is None
+    summary = summarize([r, empty], 10)
+    assert summary["first_text_ms"]["p50"] == 2000
+    assert summary["first_text_samples"] == summary["tpot_samples"] == 1
+    assert summary["completion_tokens_mean"] == 4
+
+
+def test_coalesced_stream_uses_one_arrival_and_handles_unicode(monkeypatch):
+    end = _END.replace('"x"', '"雪\u2028片"')
+    wire = "".join(f"data: {data}\r\n\r\n" for data in (_EMPTY, end, _USAGE, "[DONE]")).encode()
+    r = _request(monkeypatch, [wire])
+    assert r.ok and r.first_text_s == r.ttft_s == r.e2e_s == 1
+    assert r.tpot_s is None
+    cut = wire.index("雪".encode()) + 1
+    split = _request(monkeypatch, [wire[:cut], wire[cut:-1], wire[-1:]])
+    assert split.ok and split.first_text_s == 2 and split.e2e_s == 2
+    cr = _request(monkeypatch, [wire.replace(b"\r\n", b"\r")])
+    assert cr.ok and cr.e2e_s == 1
+    assert not _request(monkeypatch, [wire[:-2]]).ok
+    assert not _request(monkeypatch, [wire], content_type="text/plain").ok
+
+
+def test_conflicting_final_counts_fail(monkeypatch):
+    end = _END[:-1] + ',"usage":{"prompt_tokens":3,"completion_tokens":2}}'
+    assert not _request(monkeypatch, [end, _USAGE, "[DONE]"]).ok
+
+
+def test_warmup_failure_reaches_cli_and_acceptance(monkeypatch, tmp_path):
+    import asyncio
+    import json
+
+    from tools.accept.report import bench_succeeded
+    from tools.bench import __main__ as cli
+    from tools.bench import client as bench
+
+    opts = BenchOptions(prompt_mode="token_ids", warmup=1)
+    results = iter(
+        [
+            RequestResult(False, 200, "missing DONE"),
+            RequestResult(True, 200, prompt_tokens=3, completion_tokens=2, ttft_s=0.1),
+        ]
+    )
+
+    async def request(*args):
+        return next(results)
+
+    monkeypatch.setattr(bench, "one_request", request)
+    level = asyncio.run(
+        bench.run_level(
+            None, "", "m", Workload("test", 3, 2, (1,), 1), 1, bench.PromptFactory(opts), opts
+        )
+    )
+    assert level["warmup_errors"] == ["missing DONE"] and level["ok"] == 1 and level["failed"] == 0
+    result = {"levels": [level]}
+    assert not bench_succeeded(result)
+    monkeypatch.setattr(cli, "run_bench", lambda *args: result)
+    output = tmp_path / "report.json"
+    assert (
+        cli.main(["--base-url", "https://mock.invalid", "--model", "m", "--out", str(output)]) == 1
+    )
+    assert json.loads(output.read_text()) == result

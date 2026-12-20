@@ -10,8 +10,8 @@ Request 走 /v1/completions、streaming：
 - 取樣參數用兩個模型 generation_config.json 的預設值（temperature 1.0、top_p 0.95、top_k 20），不帶 seed。
 
 指標定義：
-- TTFT：送出 request 到收到第一個帶 choices 的 chunk（text 可以是空字串，見 one_request）。
-- TPOT：（最後一個 chunk 的時間 − 第一個 chunk 的時間）÷（completion_tokens − 1）。
+- ttft_s 只估計第一個 choice 抵達時間（含空文字），first_text_s 另計首段非空文字。
+- TPOT 估計值取首末 choice 的時間差除以 completion_tokens − 1，無法觀測跨度時留空。
   開 MTP 時一個 chunk 可能帶多個 token，所以 token 數一律用 usage 回報的值，不數 chunk。
 - 吞吐量：該並發數下所有成功 request 的 completion_tokens 總和 ÷ 整段牆鐘時間。
 """
@@ -19,15 +19,15 @@ Request 走 /v1/completions、streaming：
 from __future__ import annotations
 
 import asyncio
-import json
 import random
 import time
 from dataclasses import asdict, dataclass
 
 import httpx
 
+from tools.bench.stream import CompletionStream
+from tools.bench.timing import StreamTiming
 from tools.bench.workloads import Workload
-from tools.common.sse import DONE, aiter_data
 
 SAMPLING = {"temperature": 1.0, "top_p": 0.95, "top_k": 20}
 # 文字模式用的詞。內容不重要，只要每個 request 的組合不同。
@@ -93,6 +93,7 @@ class RequestResult:
     tpot_s: float | None = None
     chunks: int = 0
     empty_chunks: int = 0  # text 是空字串的 chunk 數
+    first_text_s: float | None = None
 
 
 def token_prompt(n: int, seed: int, opts: BenchOptions) -> list[int]:
@@ -120,52 +121,68 @@ def build_body(model: str, prompt, max_tokens: int, opts: BenchOptions) -> dict:
     return body
 
 
+async def _sse_lines(response: httpx.Response):
+    # 只按 CR、LF、CRLF 切行。Unicode 分隔符可以合法出現在 JSON 字串中。
+    pending = b""
+    after_cr = False
+    async for chunk in response.aiter_bytes():
+        arrived = time.perf_counter()
+        if not chunk:
+            continue
+        # CR 即可結束一行。若 LF 恰好分到下次讀取，不要多算一個空行。
+        if after_cr:
+            chunk = chunk.removeprefix(b"\n")
+        after_cr = chunk.endswith(b"\r")
+        chunk = chunk.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+        *lines, pending = (pending + chunk).split(b"\n")
+        for line in lines:
+            yield line.decode("utf-8"), arrived
+    if pending:
+        raise ValueError("串流在 SSE 行中途結束")
+
+
 async def one_request(client: httpx.AsyncClient, url: str, body: dict) -> RequestResult:
-    started = time.perf_counter()
-    first = last = None
-    usage = None
-    chunks = empty_chunks = 0
+    stream = CompletionStream()
+    timing = StreamTiming(time.perf_counter())
+    status = ended = None
     try:
         async with client.stream("POST", url, json=body) as response:
-            if response.status_code != 200:
+            status = response.status_code
+            if status != 200:
                 text = (await response.aread()).decode(errors="replace")
-                return RequestResult(False, response.status_code, text[:2000])
-            async for data in aiter_data(response.aiter_lines()):
-                if data == DONE:
-                    break
-                event = json.loads(data)
-                if event.get("error"):
-                    # 串流中途的錯誤：狀態碼已經是 200，錯誤放在事件裡
-                    return RequestResult(
-                        False, 200, json.dumps(event["error"])[:2000], chunks=chunks
-                    )
-                if event.get("usage"):
-                    usage = event["usage"]
-                choices = event.get("choices") or []
-                if choices:
-                    # 有 choices 就算一次輸出。隨機輸入加 ignore_eos 時，模型常吐出特殊 token 或
-                    # 不完整的 UTF-8 byte，這些 chunk 的 text 是空字串，但 token 確實生成了
-                    last = time.perf_counter()
-                    first = first or last
-                    chunks += 1
-                    if not any(choice.get("text") for choice in choices):
-                        empty_chunks += 1
-    except Exception as exc:  # noqa: BLE001 單一 request 失敗只記錄，不中斷整個 workload
-        return RequestResult(False, None, f"{type(exc).__name__}: {exc}"[:2000])
-    ended = time.perf_counter()
-    if first is None or usage is None:
-        return RequestResult(False, 200, "沒有收到任何輸出 chunk 或 usage", chunks=chunks)
-    completion = usage.get("completion_tokens")
+                return RequestResult(False, status, text[:2000])
+            if (
+                response.headers.get("content-type", "").partition(";")[0].strip().lower()
+                != "text/event-stream"
+            ):
+                raise ValueError("預期 text/event-stream")
+            async for line, now in _sse_lines(response):
+                text = stream.feed(line)
+                if text is not None:
+                    timing.observe(text, now)
+                if stream.done and ended is None:
+                    # 記下完整 DONE 的時間，仍需讀到 EOF 以檢查尾段錯誤。
+                    ended = now
+            prompt, completion = stream.finish()
+            if completion > body["max_tokens"]:
+                raise ValueError("completion_tokens 超過 max_tokens")
+            if body.get("ignore_eos") and completion != body["max_tokens"]:
+                raise ValueError("ignore_eos 的實際輸出長度與 max_tokens 不符")
+    except Exception as exc:  # noqa: BLE001 單一 request 失敗不應中斷整組量測
+        return RequestResult(
+            False,
+            status,
+            f"{type(exc).__name__}: {exc}"[:2000],
+            chunks=timing.chunks,
+            empty_chunks=timing.empty_chunks,
+        )
+    assert ended is not None
     return RequestResult(
-        ok=True,
-        status=200,
-        prompt_tokens=usage.get("prompt_tokens"),
+        True,
+        status,
+        prompt_tokens=prompt,
         completion_tokens=completion,
-        ttft_s=first - started,
-        e2e_s=ended - started,
-        tpot_s=(last - first) / (completion - 1) if completion and completion > 1 else None,
-        chunks=chunks,
-        empty_chunks=empty_chunks,
+        **timing.metrics(completion, ended),
     )
 
 
@@ -211,6 +228,9 @@ def summarize(results: list[RequestResult], wall_s: float) -> dict:
         "requests_per_s": len(ok) / wall_s if wall_s > 0 else None,
         "prompt_tokens_mean": prompt / len(ok) if ok else None,
         "completion_tokens_mean": completion / len(ok) if ok else None,
+        "first_text_samples": sum(r.first_text_s is not None for r in ok),
+        "tpot_samples": sum(r.tpot_s is not None for r in ok),
+        "first_text_ms": _dist([r.first_text_s for r in ok if r.first_text_s is not None], 1000),
         "ttft_ms": _dist([r.ttft_s for r in ok if r.ttft_s is not None], 1000),
         "tpot_ms": _dist([r.tpot_s for r in ok if r.tpot_s is not None], 1000),
         "e2e_s": _dist([r.e2e_s for r in ok if r.e2e_s is not None]),
@@ -274,8 +294,11 @@ async def run_level(
         prompt = factory.make(workload.input_tokens, base_seed + index)
         return build_body(model, prompt, workload.output_tokens, opts)
 
+    warmup_errors = []
     for i in range(opts.warmup):
-        await one_request(client, url, body(-1 - i))
+        probe = await one_request(client, url, body(-1 - i))
+        if not probe.ok:
+            warmup_errors.append(probe.error or f"HTTP {probe.status}")
 
     queue: asyncio.Queue[int] = asyncio.Queue()
     for i in range(total):
@@ -294,6 +317,7 @@ async def run_level(
     await asyncio.gather(*(worker() for _ in range(concurrency)))
     wall = time.perf_counter() - started
     return {
+        "warmup_errors": warmup_errors,
         "workload": workload.name,
         "input_tokens": workload.input_tokens,
         "output_tokens": workload.output_tokens,
@@ -330,7 +354,13 @@ async def run_bench_async(
                 )
                 levels.append(level)
     return {
-        "schema": 1,
+        "schema": 2,
+        "timing": {
+            "ttft": "first_choice",
+            "first_text": "first_nonempty_text",
+            "tpot": "choice_span_per_usage_token_after_first",
+            "e2e": "done",
+        },
         "base_url": base_url,
         "model": model,
         "meta": meta or {},

@@ -65,7 +65,13 @@ def main(argv: list[str] | None = None) -> int:
             f.write(text)
     else:
         print(text)
-    return 1 if any(level["failed"] for level in result["levels"]) else 0
+    levels = result["levels"]
+    return (
+        1
+        if not levels
+        or any(level["failed"] or not level["ok"] or level["warmup_errors"] for level in levels)
+        else 0
+    )
 
 
 if __name__ == "__main__":

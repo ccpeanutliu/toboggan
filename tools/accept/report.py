@@ -49,7 +49,9 @@ def _measurement(value: object) -> bool:
 def _valid_level(level: dict) -> bool:
     if not isinstance(level, dict):
         return False
-    for key in ("ttft_ms", "tpot_ms"):
+    if level.get("warmup_errors"):
+        return False
+    for key in ("ttft_ms", "tpot_ms", "first_text_ms"):
         dist = level.get(key)
         if dist is not None and (not isinstance(dist, dict) or not _measurement(dist.get("p50"))):
             return False
@@ -88,8 +90,8 @@ def bench_rows(report: dict) -> list[str]:
     if report.get("partial") or not report.get("finished_at"):
         return []
     rows = [
-        "| 啟動組合 | workload | 並發 | 成功 / 總數 | 輸出 tok/s | TTFT p50 (ms) | TPOT p50 (ms) | 輸入 token 平均 |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- |",
+        "| 啟動組合 | workload | 並發 | 成功 / 總數 | 輸出 tok/s | 首個 choice p50 (ms) | 首段文字 p50 (ms) / 筆數 | TPOT 估計 p50 (ms) / 筆數 | 輸入 token 平均 | bench 版本 |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for item in report["results"]:
         if not (item["id"].startswith("server.") and item["id"].endswith(".bench")):
@@ -97,11 +99,16 @@ def bench_rows(report: dict) -> list[str]:
         if item["status"] != "pass" or not bench_succeeded(item["detail"]):
             continue
         name = item["id"][len("server.") : -len(".bench")]
+        version = item["detail"].get("schema", 1)
         for level in item["detail"]["levels"]:
+            # 舊報告無法追溯完整串流，不能套用新版的樣本條件。
+            timing = level if version == 2 else {}
             rows.append(
                 f"| {name} | {level['workload']} | {level['concurrency']} | {level['ok']} / {level['requests']} "
-                f"| {_num(level['output_tokens_per_s'])} | {_num((level['ttft_ms'] or {}).get('p50'))} "
-                f"| {_num((level['tpot_ms'] or {}).get('p50'), 2)} | {_num(level['prompt_tokens_mean'], 0)} |"
+                f"| {_num(level['output_tokens_per_s'])} | {_num((timing.get('ttft_ms') or {}).get('p50'))} "
+                f"| {_num((timing.get('first_text_ms') or {}).get('p50'))} / {timing.get('first_text_samples', '—')} "
+                f"| {_num((timing.get('tpot_ms') or {}).get('p50'), 2)} / {timing.get('tpot_samples', '—')} "
+                f"| {_num(level['prompt_tokens_mean'], 0)} | {'舊版，未驗證串流' if version == 1 else version} |"
             )
     return rows if len(rows) > 2 else []
 
