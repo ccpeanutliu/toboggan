@@ -66,7 +66,7 @@ def _make_bad_batch(
     if case == "empty_prompt":
         return [[1, 2, 3], []], ok_params, ValueError
     if case == "length_overflow":
-        overflow = [1] * eng.scheduler.config.max_model_len
+        overflow = [1] * (eng.scheduler.config.max_model_len + 1)
         return [[1, 2, 3], overflow], ok_params, ValueError
     if case == "invalid_seed":
         bad_seed = SamplingParams(max_tokens=4, ignore_eos=True, seed=2**80)
