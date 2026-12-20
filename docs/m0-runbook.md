@@ -279,6 +279,19 @@ make gap-report
 
 輸入是隨機 token id，每個 request 不同，所以不會命中 prefix cache。vLLM 的 Qwen4 文章用了同樣的輸入輸出長度與並發數，但沒有寫工具、request 數與資料集，所以這裡的數字**不能**直接和文章的數字比；它的用途是之後和本引擎在同一台機器、同一組 request 上比。
 
+### 如何讀取 benchmark 數字
+
+`tools.bench` 的 schema 2 使用單一 choice 的 `/v1/completions` 串流。每個事件一行 data，空行分隔。成功需要 HTTP 200、SSE、正常的 stop 或 length、正確的最終 usage 和完整的 `[DONE]`。結尾仍讀到 EOF，避免漏掉尾段錯誤。輸出 token 必須大於零且不超過 max_tokens，開啟 ignore_eos 時還要符合指定長度。預熱失敗會保留診斷，該組不列入基準。
+
+| 欄位 | 解讀方式 |
+| --- | --- |
+| `ttft_ms` | 送出請求到收到首個 choice，可為空文字。沿用舊欄位名，這是用戶端估計值，伺服器生成第一個 token 的時間仍需另外量測 |
+| `first_text_ms` | 到首段非空文字的時間。全程空文字仍可計入吞吐，此欄無樣本 |
+| `tpot_ms` | 首末 choice 的抵達時間差除以 usage 的輸出 token 數減一。至少兩個 token、兩個 choice 且時間跨度大於零才採用。合併傳輸與緩衝會影響估計 |
+| `e2e_ms` | 到完整 DONE 的時間，不含其後等待 EOF。吞吐量仍按整輪牆鐘時間計算 |
+
+樣本數見 `first_text_samples` 和 `tpot_samples`。破折號代表沒有可用量測。相同網路讀取中的事件使用同一時間戳。舊版報告可供查閱，缺少串流驗證證據，正式比較請用相同新版 client 重跑兩端。
+
 ## Golden 的內容
 
 每個（模型、dtype）組合對 20 個固定 prompt 各存一個 safetensors 檔：

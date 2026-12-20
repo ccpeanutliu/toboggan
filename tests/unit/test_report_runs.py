@@ -232,3 +232,16 @@ def test_gap_report_keeps_failure_reason(step, detail, reason):
     report["results"].append({"id": step, "status": "fail", "detail": detail})
     text = gap_report.render([report])
     assert step in text and reason in text
+
+
+def test_bench_timing_coverage_and_warmup_failures():
+    report = _report()
+    detail = report["results"][0]["detail"]
+    assert "舊版" in gap_report.render([report])
+    detail["schema"] = 2
+    level = detail["levels"][0]
+    level.update(first_text_ms={"p50": 12}, first_text_samples=1, tpot_samples=0)
+    for text in (render_markdown(report), gap_report.render([report])):
+        assert "首個 choice" in text and "12.0 / 1" in text and "— / 0" in text
+    level["warmup_errors"] = ["missing DONE"]
+    assert "Baseline" not in render_markdown(report)

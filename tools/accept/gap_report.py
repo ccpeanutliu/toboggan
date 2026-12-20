@@ -28,6 +28,8 @@ def _failure_reason(detail: dict) -> str:
     if "status" in detail:
         return f"HTTP {detail['status']} {detail.get('body', '')}"[:300]
     for level in detail.get("levels") or []:
+        if isinstance(level, dict) and level.get("warmup_errors"):
+            return f"暖身失敗，{level['warmup_errors'][0]}"[:300]
         if isinstance(level, dict) and level.get("errors"):
             return str(level["errors"][0])[:300]
     if "levels" in detail:
