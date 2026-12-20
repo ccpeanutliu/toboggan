@@ -4,7 +4,7 @@
 「不確定 vLLM 會怎麼回」的案例（不支援的欄位、tool_choice: required、頂層的 reasoning_effort），
 全部照實錄下來，M3 再照 fixture 實作。
 
-`expect` 只用來在摘要裡標出意外的狀態碼，不影響錄製：ok 是 2xx、error 是 4xx、any 不檢查。
+`expect` 用來判定狀態碼：ok 預期 2xx、error 預期 4xx、any 接受 2xx 或 4xx 以探索相容性。失敗案例也保留原始回應。
 """
 
 from __future__ import annotations

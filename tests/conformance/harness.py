@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import re
 from dataclasses import dataclass, field
@@ -20,6 +21,7 @@ from pathlib import Path
 
 from engine.core.sequence import Sequence
 from engine.server.async_engine import RequestTimes, StepUpdate
+from tools.record.recorder import check_body, parse_stream, unexpected_status
 
 FIXTURE_ROOT = Path(__file__).parent / "fixtures"
 
@@ -60,7 +62,42 @@ class FixtureSet:
     metrics_after: str | None
 
 
-def fixture_sets(root: Path = FIXTURE_ROOT) -> list[FixtureSet]:
+def _check_entry(index: Path, item: dict, case: dict, *, allow_invalid: bool) -> None:
+    request = case.get("request") if isinstance(case, dict) else None
+    response = case.get("response") if isinstance(case, dict) else None
+    if not (
+        isinstance(request, dict)
+        and isinstance(request.get("method"), str)
+        and request["method"]
+        and isinstance(request.get("path"), str)
+        and request["path"].startswith("/")
+        and isinstance(response, dict)
+        and isinstance(response.get("status"), int)
+        and response["status"] == item.get("status")
+        and response["status"] // 100 in (2, 4)
+        and case.get("id") == item["id"]
+        and case.get("expect") in ("ok", "any", "error")
+        and case["expect"] == item.get("expect")
+    ):
+        raise ValueError(f"{index} 的 {item['id']} 缺少有效的 request、response 或與索引不符")
+
+    if allow_invalid:
+        return
+    problem = None
+    if unexpected_status(case["expect"], response["status"]):
+        problem = f"HTTP {response['status']}, expected {case['expect']}"
+    elif case["expect"] == "ok":
+        if case.get("stream") or "events" in response:
+            events, problem = parse_stream(response.get("raw") or "")
+            if events != response.get("events"):
+                problem = problem or "SSE 事件與原始記錄不符"
+        else:
+            problem = check_body(request["path"], response.get("body"))
+    if problem:
+        raise ValueError(f"{index} 的 {item['id']} 無效，{problem}")
+
+
+def fixture_sets(root: Path = FIXTURE_ROOT, *, allow_invalid: bool = False) -> list[FixtureSet]:
     out = []
     for index in sorted(root.glob("**/index.json")):
         summary = json.loads(index.read_text())
@@ -68,7 +105,14 @@ def fixture_sets(root: Path = FIXTURE_ROOT) -> list[FixtureSet]:
         for item in summary.get("index", []):
             path = index.parent / f"{item['id']}.json"
             if path.exists():
-                cases[item["id"]] = json.loads(path.read_text())
+                case = json.loads(path.read_text())
+                _check_entry(index, item, case, allow_invalid=allow_invalid)
+                cases[item["id"]] = case
+        if not cases or len(cases) != len(summary["index"]) or len(cases) != summary.get("cases"):
+            raise ValueError(f"{index} 錄製資料不完整")
+        invalid = summary.get("invalid") or summary.get("unexpected")
+        if invalid and not allow_invalid:
+            raise ValueError(f"{index} 含無效案例 {invalid}，請勿採用診斷用封存檔")
         metrics = index.parent / "metrics_after.txt"
         out.append(
             FixtureSet(
@@ -191,6 +235,10 @@ class ReplayEngine:
 
     def __init__(self, tok):
         self.tok = tok
+        # 重播已解碼的模型輸出時不能再做 NFC，否則會改掉原文的 Unicode 碼位。
+        # 只調整重播專用的副本，保留 server 處理輸入的 tokenizer 設定。
+        self.output_encoder = copy.deepcopy(tok.hf.backend_tokenizer)
+        self.output_encoder.normalizer = None
         self.script: Script | None = None
 
     def start(self, loop=None):
@@ -209,7 +257,7 @@ class ReplayEngine:
         eos = self.tok.eos_token_id
         if s is None:
             return _ReplayStream(prompt_ids, [eos], "stop")
-        tokens = self.tok.encode(s.text, add_special_tokens=False)
+        tokens = self.output_encoder.encode(s.text, add_special_tokens=False).ids
         if s.engine_reason == "stop":
             tokens.append(eos)
         if not tokens:
@@ -300,7 +348,7 @@ def _event_kind(e) -> str:
     if "error" in e:
         return "error"
     choices = e.get("choices")
-    if choices == []:
+    if choices == [] or (choices is None and "usage" in e):
         return "usage"
     ch = choices[0]
     if ch.get("finish_reason") is not None:
@@ -389,13 +437,15 @@ def compare_metrics(expected_text: str | None, actual_text: str, rep: Report) ->
 # ---- 重播 ----
 
 
-def _sse_events(text: str) -> list:
-    out = []
-    for line in text.splitlines():
-        if line.startswith("data: "):
-            data = line[len("data: ") :]
-            out.append(data if data == "[DONE]" else json.loads(data))
-    return out
+def _compare_sse(expected: dict, text: str, rep: Report) -> None:
+    events, problem = parse_stream(text)
+    if expected["status"] >= 400:
+        # 錯誤事件可能沒有正常生成的 finish_reason 與 DONE，直接比對事件內容。
+        compare_json(expected["events"], events, rep)
+    elif problem:
+        rep.add(f"重播的 SSE 無效，{problem}")
+    else:
+        compare_stream(expected["events"], events, rep)
 
 
 def replay(
@@ -451,7 +501,7 @@ def replay(
                     )
                     continue
                 if "events" in exp:
-                    compare_stream(exp["events"], _sse_events(r.text), rep)
+                    _compare_sse(exp, r.text, rep)
                 elif "body" in exp:
                     try:
                         ours = r.json()

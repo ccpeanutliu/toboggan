@@ -20,6 +20,9 @@ def main(argv: list[str] | None = None) -> int:
     model = model_config(load_config(args.config), args.model)
     summary = record(args.base_url, model["served_name"], model.get("fixtures", {}), Path(args.out))
     print(f"[record] {summary['cases']} 筆，意外的狀態碼：{summary['unexpected']}")
+    if not summary["cases"] or summary["invalid"]:
+        print(f"[record] 無效案例：{summary['invalid']}，詳見 index.json", file=sys.stderr)
+        return 1
     return 0
 
 

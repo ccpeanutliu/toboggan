@@ -113,3 +113,70 @@ def test_record_survives_a_dead_server(tmp_path):
     assert all(i["status"] is None and i["unexpected"] for i in summary["index"])
     assert "無法取得" in (tmp_path / "fx" / "metrics_before.txt").read_text()
     assert any("chat_basic" in w for w in summary["warnings"])
+
+
+def test_record_cli_rejects_invalid_capture(tmp_path, monkeypatch):
+    from tools.record import __main__ as cli
+
+    cfg = tmp_path / "m0.toml"
+    cfg.write_text(
+        '[run]\ngpu_label="cpu"\nwork_dir="."\n[models.tiny]\npath="."\nserved_name="test"\n'
+    )
+    monkeypatch.setattr(
+        cli, "record", lambda *args: {"cases": 1, "unexpected": [], "invalid": ["chat_stream"]}
+    )
+    assert (
+        cli.main(
+            [
+                "--config",
+                str(cfg),
+                "--model",
+                "tiny",
+                "--base-url",
+                "https://audit.invalid",
+                "--out",
+                str(tmp_path),
+            ]
+        )
+        == 1
+    )
+
+
+def test_corrupt_responses_cannot_become_reference_data(tmp_path, monkeypatch):
+    from functools import partial
+
+    import httpx
+
+    from tools.record import recorder
+    from tools.record.cases import Case
+
+    cases = [
+        Case("explore", "/probe", expect="any"),
+        Case("broken", "/v1/chat/completions"),
+        Case("empty", "/v1/completions"),
+        Case("no_finish", "/stream", stream=True),
+        Case("finish_error", "/error", stream=True),
+    ]
+
+    def reply(request):
+        path = request.url.path
+        if path == "/probe":
+            return httpx.Response(500)
+        if path == "/v1/chat/completions":
+            return httpx.Response(200, text="<html>gateway error</html>")
+        if path == "/v1/completions":
+            return httpx.Response(200, json={"choices": []})
+        choice = {"text": "abc", "finish_reason": "error" if path == "/error" else None}
+        data = json.dumps({"choices": [choice]})
+        return httpx.Response(
+            200,
+            text=f"data: {data}\n\ndata: [DONE]\n\n",
+            headers={"content-type": "text/event-stream"},
+        )
+
+    monkeypatch.setattr(recorder, "build_cases", lambda *_: cases)
+    monkeypatch.setattr(
+        httpx, "Client", partial(httpx.Client, transport=httpx.MockTransport(reply))
+    )
+    result = record("https://mock.invalid", "tiny", {}, tmp_path)
+    assert result["invalid"] == [case.id for case in cases]

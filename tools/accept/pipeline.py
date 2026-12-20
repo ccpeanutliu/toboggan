@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tarfile
@@ -19,10 +18,12 @@ import traceback
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from uuid import uuid4
 
 import httpx
 
 from tools.accept import preflight
+from tools.accept.report import bench_succeeded
 from tools.accept.server import ManagedServer, error_lines, tail
 from tools.bench.client import BenchOptions, run_bench
 from tools.bench.workloads import from_config, select
@@ -43,6 +44,7 @@ class Run:
     def __init__(
         self, only: list[str], skip: list[str], on_change: Callable[[], None] | None = None
     ):
+        self.run_id = uuid4().hex
         self.only = only
         self.skip_prefixes = skip
         self.on_change = on_change
@@ -64,7 +66,14 @@ class Run:
     def skip(self, step_id: str, reason: str) -> dict:
         return self._add(step_id, "skip", 0.0, {"reason": reason})
 
-    def step(self, step_id: str, fn: StepFn, on_fail: Callable[[], dict] | None = None) -> dict:
+    def step(
+        self,
+        step_id: str,
+        fn: StepFn,
+        on_fail: Callable[[], dict] | None = None,
+        *,
+        server_alive: Callable[[], bool] | None = None,
+    ) -> dict:
         started = time.time()
         try:
             status, detail = fn()
@@ -74,6 +83,10 @@ class Run:
                 "error": f"{type(exc).__name__}: {exc}",
                 "traceback": traceback.format_exc()[-4000:],
             }
+        # 在寫進度報告前確認 process 仍在，否則不能採信這一步的結果。
+        if server_alive is not None and not server_alive():
+            status = "fail"
+            detail["server_died"] = True
         if status == "fail" and on_fail is not None:
             detail = detail | on_fail()
         return self._add(step_id, status, time.time() - started, detail)
@@ -121,26 +134,30 @@ def _bench(cfg: dict, spec: dict, model: dict, base_url: str) -> tuple[str, dict
     )
     meta = {"server": spec["name"], "gpu_label": cfg["run"]["gpu_label"]} | spec.get("meta", {})
     result = run_bench(base_url, model["served_name"], workloads, opts, meta)
-    ok = all(level["failed"] == 0 and level["ok"] > 0 for level in result["levels"])
-    return ("pass" if ok else "fail"), result
+    return ("pass" if bench_succeeded(result) else "fail"), result
 
 
 def _fixtures(
-    cfg: dict, spec: dict, model: dict, base_url: str, work_dir: Path, report_dir: Path
+    cfg: dict, spec: dict, model: dict, base_url: str, work_dir: Path, report_dir: Path, run_id: str
 ) -> tuple[str, dict]:
-    out_dir = work_dir / "fixtures" / spec["name"]
-    # 先清空：上一版的案例檔不能混進這一次的封存檔
-    shutil.rmtree(out_dir, ignore_errors=True)
-    meta = {"server": spec["name"], "gpu_label": cfg["run"]["gpu_label"], "cmd": spec["cmd"]}
+    out_dir = work_dir / "fixtures" / run_id / spec["name"]
+    meta = {
+        "server": spec["name"],
+        "gpu_label": cfg["run"]["gpu_label"],
+        "cmd": spec["cmd"],
+        "run_id": run_id,
+    }
     summary = record(base_url, model["served_name"], model.get("fixtures", {}), out_dir, meta=meta)
     # fixture 是小型文字檔，打包放在報告旁邊一起帶出，之後解到 tests/conformance/fixtures/
-    archive = report_dir / f"fixtures-{spec['name']}.tar.gz"
+    archive = report_dir / f"fixtures-{spec['name']}-{run_id}.tar.gz"
     with tarfile.open(archive, "w:gz") as tar:
         tar.add(out_dir, arcname=spec["name"])
     transport_errors = [i["id"] for i in summary["index"] if i["status"] is None]
     detail = {
         "cases": summary["cases"],
         "unexpected": summary["unexpected"],
+        "invalid": summary["invalid"],
+        "diagnostics": summary["diagnostics"],
         "warnings": summary["warnings"],
         "transport_errors": transport_errors,
         "status_by_case": {i["id"]: i["status"] for i in summary["index"]},
@@ -148,7 +165,8 @@ def _fixtures(
         "archive_bytes": archive.stat().st_size,
         "archive_sha256": sha256_file(archive),
     }
-    return ("fail" if transport_errors else "pass"), detail
+    ok = summary["cases"] > 0 and not summary["invalid"] and not transport_errors
+    return ("pass" if ok else "fail"), detail
 
 
 def run_server(run: Run, cfg: dict, spec: dict, work_dir: Path, report_dir: Path) -> None:
@@ -183,7 +201,9 @@ def run_server(run: Run, cfg: dict, spec: dict, work_dir: Path, report_dir: Path
     actions: dict[str, StepFn] = {
         "smoke": lambda: _smoke(server.base_url, model["served_name"]),
         "bench": lambda: _bench(cfg, spec, model, server.base_url),
-        "fixtures": lambda: _fixtures(cfg, spec, model, server.base_url, work_dir, report_dir),
+        "fixtures": lambda: _fixtures(
+            cfg, spec, model, server.base_url, work_dir, report_dir, run.run_id
+        ),
     }
     try:
         started = run.step(f"{sid}.start", start, on_fail=server_log)
@@ -195,11 +215,10 @@ def run_server(run: Run, cfg: dict, spec: dict, work_dir: Path, report_dir: Path
             elif not run.selected(step_id):
                 run.skip(step_id, "未選取")
             else:
-                item = run.step(step_id, actions[name], on_fail=server_log)
-                if not server.alive():
-                    # 自己啟動的 process 不在了：這一步的結果不可信，後面的也不用跑
-                    item["status"] = "fail"
-                    item["detail"] |= {"server_died": True} | server_log()
+                item = run.step(
+                    step_id, actions[name], on_fail=server_log, server_alive=server.alive
+                )
+                if item["detail"].get("server_died"):
                     dead_reason = "server process 在上一步期間結束了"
     finally:
         stopped = server.stop()
@@ -309,7 +328,8 @@ def run_golden(
         if code not in (0, EXIT_PROMPT_FAILED) or not manifest_path.is_file():
             return "fail", detail | {"error": "golden 沒有跑完，沒有 manifest"}
         summary = summarize(json.loads(manifest_path.read_text()))
-        summary_path = report_dir / f"golden-summary-{name}-{dtype}.json"
+        summary["run_id"] = run.run_id
+        summary_path = report_dir / f"golden-summary-{name}-{dtype}-{run.run_id}.json"
         summary_path.write_text(json.dumps(summary, ensure_ascii=False, indent=1))
         problems, digest = _golden_digest(summary)
         detail |= digest | {"problems": problems, "summary_file": summary_path.name}
@@ -334,6 +354,7 @@ def run_m0(
         counts = {s: sum(r["status"] == s for r in run.results) for s in ("pass", "fail", "skip")}
         return {
             "schema": 2,
+            "run_id": run.run_id,
             "milestone": "m0",
             "version": version,
             "gpu_label": cfg["run"]["gpu_label"],

@@ -64,7 +64,16 @@ def _load_report(tmp_path: Path) -> tuple[dict, str]:
     return json.loads(json_path.read_text()), json_path.with_suffix(".md").read_text()
 
 
-def test_full_run_records_successes_and_failures(tiny_qwen3_8, tmp_path):
+def test_full_run_records_successes_and_failures(tiny_qwen3_8, tmp_path, monkeypatch):
+    # 固定此整合測試的 GPU 環境，不因開發機恰有 nvidia-smi 而改變預期筆數。
+    import shutil
+
+    original_which = shutil.which
+    monkeypatch.setattr(
+        shutil,
+        "which",
+        lambda cmd, *a, **kw: None if cmd == "nvidia-smi" else original_which(cmd, *a, **kw),
+    )
     ok_port, broken_port, slow_port = free_port(), free_port(), free_port()
     servers = (
         _server("ok", ok_port)
@@ -352,3 +361,55 @@ def test_golden_is_recomputed_when_settings_change(tiny_qwen3_8, tmp_path):
     assert changed["prompts_resumed"] == [] and changed["generated"]["raw_short_en"] <= 4
     time.sleep(1.1)
     assert run(4, "--no-resume")["prompts_resumed"] == []
+
+
+def test_weights_rechecked_after_same_size_same_mtime_change(tmp_path):
+    import os
+
+    from tools.common.version import sha256_file
+
+    shard = tmp_path / "model.safetensors"
+    (tmp_path / "config.json").write_text("{}")
+    shard.write_bytes(b"versionA")
+    st = shard.stat()
+    expected = tmp_path / "sums.txt"
+    expected.write_text(f"{sha256_file(shard)}  {shard.name}\n")
+    model = {"path": str(tmp_path), "expected_sha256_file": str(expected)}
+    assert check_weights("tiny", model, tmp_path, True)[0] == "pass"
+    shard.write_bytes(b"versionB")
+    os.utime(shard, ns=(st.st_atime_ns, st.st_mtime_ns))
+    status, detail = check_weights("tiny", model, tmp_path, True)
+    assert status == "fail" and detail["mismatched"] == [shard.name]
+    assert detail["sha256"][shard.name] == sha256_file(shard)
+
+
+def test_explicit_weight_manifest_cannot_be_silently_disabled(tmp_path):
+    (tmp_path / "config.json").write_text("{}")
+    (tmp_path / "model.safetensors").write_bytes(b"unverified")
+    expected = tmp_path / "sums.txt"
+    expected.write_text("0" * 64 + "  model.safetensors\n")
+    model = {"path": str(tmp_path), "expected_sha256_file": str(expected)}
+    assert check_weights("tiny", model, tmp_path, False)[0] == "fail"
+
+
+def test_bad_fixtures_fail_acceptance_but_keep_diagnostics(tmp_path, monkeypatch):
+    import httpx
+
+    from tools.accept import pipeline
+
+    def reject(self, request):
+        return httpx.Response(500, json={"error": {"message": "failed"}})
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", reject)
+    status, detail = pipeline._fixtures(
+        {"run": {"gpu_label": "cpu"}},
+        {"name": "mock", "cmd": ["unused"]},
+        {"served_name": "tiny"},
+        "https://audit.invalid",
+        tmp_path,
+        tmp_path,
+        run_id="test",
+    )
+    assert status == "fail"
+    assert detail["invalid"] and detail["transport_errors"] == []
+    assert (tmp_path / detail["archive"]).is_file()

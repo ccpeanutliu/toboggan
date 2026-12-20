@@ -22,7 +22,7 @@ report_dir = "reports"                  # 要帶出來的小檔
 
 [preflight]
 require_gpu = true
-hash_weights = true                     # 權重的 sha256，第一次很慢，之後有快取
+hash_weights = true                     # 每次重新讀取權重計算 sha256
 
 # ---------------------------------------------------------------- 模型
 
