@@ -89,6 +89,8 @@ GPU 環境的執行方式見 [m0-runbook.md](m0-runbook.md)。
 
 2026-12-20 M3.5-A 的 Mac CPU 結果為 `414 passed, 1 skipped`。Ruff 檢查與格式通過。WSL2 的 RTX 4070 SUPER 已通過基本 CUDA 運算探測。詳見[驗證紀錄](devlog/2026-12-20-m35a.md)。
 
+2026-12-20 M3.5-B 在 Mac CPU 完整執行得到 `491 passed, 1 skipped`。WSL2 的 benchmark、報告與驗收測試得到 `132 passed`。Ruff 檢查與格式通過。詳見[驗證紀錄](devlog/2026-12-20-m35b.md)。
+
 ### 下一步
 
 開發端接續 M3.5-C 的取樣狀態與排隊計時。下列 M0 實機準備可並行。

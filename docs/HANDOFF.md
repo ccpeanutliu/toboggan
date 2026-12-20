@@ -4,7 +4,7 @@
 
 - [M3.5 計畫](audit/2026-12-20-m35a.md)的 A、B 已整合，分工產物無須另套 patch。這輪只改 benchmark、報告、測試與文件，沒有修改 engine。
 - [手冊](m0-runbook.md)說明 schema 2。舊報告缺少完整串流證據，正式比較時應重跑。首個 choice、首段文字和真實 token 時間必須分開解讀。
-- [開發日誌](devlog/2026-12-20-m35b.md)列出驗證結果。M0 真實 fixture、正式模型、gateway 與同條件 vLLM 效能仍未驗證。
+- Mac CPU 全套 491 項通過、1 項略過，WSL2 指定測試 132 項通過。見[開發日誌](devlog/2026-12-20-m35b.md)。M0 真實 fixture、正式模型、gateway 與同條件 vLLM 效能仍未驗證。
 
 在鎖定依賴的 Python 3.12 環境重跑。
 
