@@ -348,7 +348,7 @@ def _event_kind(e) -> str:
     if "error" in e:
         return "error"
     choices = e.get("choices")
-    if choices == []:
+    if choices == [] or (choices is None and "usage" in e):
         return "usage"
     ch = choices[0]
     if ch.get("finish_reason") is not None:
@@ -437,11 +437,15 @@ def compare_metrics(expected_text: str | None, actual_text: str, rep: Report) ->
 # ---- 重播 ----
 
 
-def _sse_events(text: str) -> list:
+def _compare_sse(expected: dict, text: str, rep: Report) -> None:
     events, problem = parse_stream(text)
-    if problem:
-        raise ValueError(f"重播的 SSE 無效，{problem}")
-    return events
+    if expected["status"] >= 400:
+        # 錯誤事件可能沒有正常生成的 finish_reason 與 DONE，直接比對事件內容。
+        compare_json(expected["events"], events, rep)
+    elif problem:
+        rep.add(f"重播的 SSE 無效，{problem}")
+    else:
+        compare_stream(expected["events"], events, rep)
 
 
 def replay(
@@ -497,7 +501,7 @@ def replay(
                     )
                     continue
                 if "events" in exp:
-                    compare_stream(exp["events"], _sse_events(r.text), rep)
+                    _compare_sse(exp, r.text, rep)
                 elif "body" in exp:
                     try:
                         ours = r.json()

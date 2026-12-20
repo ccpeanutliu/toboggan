@@ -204,9 +204,25 @@ def test_replay_preserves_decomposed_unicode(tiny_qwen3_8):
 
 
 def test_replay_stream_does_not_split_unicode_line_separators():
-    from tests.conformance.harness import _sse_events
+    from tests.conformance.harness import Report, _compare_sse
 
     event = {"choices": [{"delta": {"content": "a\u2028b"}, "finish_reason": "stop"}]}
-    assert _sse_events(
-        "data: " + json.dumps(event, ensure_ascii=False) + "\n\ndata: [DONE]\n\n"
-    ) == [event, "[DONE]"]
+    text = "data: " + json.dumps(event, ensure_ascii=False) + "\n\ndata: [DONE]\n\n"
+    rep = Report("unicode")
+    _compare_sse({"status": 200, "events": [event, "[DONE]"]}, text, rep)
+    assert not rep.problems
+
+
+def test_replay_reports_bad_stream_and_can_compare_expected_sse_error():
+    from tests.conformance.harness import Report, _compare_sse
+
+    event = {"error": {"code": 404}}
+    text = f"data: {json.dumps(event)}\n\n"
+    failed = Report("chat_stream")
+    _compare_sse({"status": 200, "events": []}, text, failed)
+    assert failed.problems and "SSE" in failed.problems[0]
+    rejected = Report("err_unknown_model_stream")
+    _compare_sse({"status": 404, "events": [event]}, text, rejected)
+    assert not rejected.problems
+    _compare_sse({"status": 404, "events": [event]}, "", rejected)
+    assert rejected.problems
