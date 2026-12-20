@@ -10,7 +10,7 @@
 | M1 Qwen3.8-27B 單一 sequence 的正確 forward | 進行中（替身模型已通過） | 替身模型 Qwen3.5-0.8B 在 CPU 上 fp32 與 bf16 各 20/20 通過；27B 與 GPU 上的驗收還沒做 |
 | M2 Engine loop 與雙 cache | 進行中（Mac 上的驗收已通過） | 邏輯與不變性在 CPU 上驗證完；GPU 上的驗收未驗證 |
 | M3 OpenAI-compatible server | 進行中（Mac 上的實作與測試完成） | 驗收的兩項（fixture 比對、gateway 整合測試）要等 GPU 環境的 fixture 與 owner 的回答 |
-| M3.5 驗收可信度與架構修正 | A、B 已在 CPU 驗證 | [B 的驗證紀錄](devlog/2026-12-20-m35b.md)涵蓋串流完整性與 benchmark 計時。下一步 C 檢查 engine |
+| M3.5 驗收可信度與架構修正 | A、B、C1 已在 CPU 驗證 | [B](devlog/2026-12-20-m35b.md) 涵蓋串流與計時。[C1](devlog/2026-12-20-m35c1.md) 隔離失敗批次對後續取樣的影響 |
 | M4 效能 | 未開始 | |
 | M5 DeepSeek-V4.1-Flash-1214 | 未開始 | 先驗純文字路徑、量化與記憶體需求，待更新 M0 清單 |
 | M6 Prefix caching 與 MTP | 未開始 | |
@@ -93,7 +93,7 @@ GPU 環境的執行方式見 [m0-runbook.md](m0-runbook.md)。
 
 ### 下一步
 
-開發端接續 M3.5-C 的取樣狀態與排隊計時。下列 M0 實機準備可並行。
+開發端接續 M3.5-C 的單 token 排隊計時，另行評估合法請求共用 RNG 的語意。下列 M0 實機準備可並行。
 
 1. Owner 確認 [open-questions.md](open-questions.md) 裡關於 `/var/run/docker.sock`、NVIDIA container toolkit 與主機條件的問題。
 2. 準備環境包（amd64 的版本已經在 2026-12-09 建好一份，放在 `dist/`，不在版本控制裡）與 vLLM 的 image。
