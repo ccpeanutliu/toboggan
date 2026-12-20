@@ -65,11 +65,17 @@ class LLMEngine:
             raise ValueError(f"prompt 有超出詞表（0..{vocab - 1}）的 token id")
         self.scheduler.validate(seq)
 
-    def add_request(self, prompt_ids: list[int], params: SamplingParams | None = None) -> Sequence:
+    def _prepare_request(
+        self, prompt_ids: list[int], params: SamplingParams | None = None
+    ) -> Sequence:
         seq = Sequence(prompt_ids, params or SamplingParams())
         self.validate(seq)
         if seq.sampling.seed is not None:
             seq.generator = torch.Generator(device=self.model.device).manual_seed(seq.sampling.seed)
+        return seq
+
+    def add_request(self, prompt_ids: list[int], params: SamplingParams | None = None) -> Sequence:
+        seq = self._prepare_request(prompt_ids, params)
         self.scheduler.add(seq)
         return seq
 
@@ -113,7 +119,9 @@ class LLMEngine:
         """一次加入全部 prompt，跑到全部結束，照輸入順序回傳。"""
         if not isinstance(params, list):
             params = [params or SamplingParams()] * len(prompts)
-        seqs = [self.add_request(p, sp) for p, sp in zip(prompts, params, strict=True)]
+        seqs = [self._prepare_request(p, sp) for p, sp in zip(prompts, params, strict=True)]
+        for seq in seqs:
+            self.scheduler.add(seq)
         while self.has_unfinished():
             self.step()
             if not self.last_step_ran:
