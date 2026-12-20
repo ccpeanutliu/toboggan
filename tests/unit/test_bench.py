@@ -231,7 +231,9 @@ def test_coalesced_stream_uses_one_arrival_and_handles_unicode(monkeypatch):
     assert r.tpot_s is None
     cut = wire.index("雪".encode()) + 1
     split = _request(monkeypatch, [wire[:cut], wire[cut:-1], wire[-1:]])
-    assert split.ok and split.first_text_s == 2 and split.e2e_s == 3
+    assert split.ok and split.first_text_s == 2 and split.e2e_s == 2
+    cr = _request(monkeypatch, [wire.replace(b"\r\n", b"\r")])
+    assert cr.ok and cr.e2e_s == 1
     assert not _request(monkeypatch, [wire[:-2]]).ok
     assert not _request(monkeypatch, [wire], content_type="text/plain").ok
 
@@ -239,3 +241,39 @@ def test_coalesced_stream_uses_one_arrival_and_handles_unicode(monkeypatch):
 def test_conflicting_final_counts_fail(monkeypatch):
     end = _END[:-1] + ',"usage":{"prompt_tokens":3,"completion_tokens":2}}'
     assert not _request(monkeypatch, [end, _USAGE, "[DONE]"]).ok
+
+
+def test_warmup_failure_reaches_cli_and_acceptance(monkeypatch, tmp_path):
+    import asyncio
+    import json
+
+    from tools.accept.report import bench_succeeded
+    from tools.bench import __main__ as cli
+    from tools.bench import client as bench
+
+    opts = BenchOptions(prompt_mode="token_ids", warmup=1)
+    results = iter(
+        [
+            RequestResult(False, 200, "missing DONE"),
+            RequestResult(True, 200, prompt_tokens=3, completion_tokens=2, ttft_s=0.1),
+        ]
+    )
+
+    async def request(*args):
+        return next(results)
+
+    monkeypatch.setattr(bench, "one_request", request)
+    level = asyncio.run(
+        bench.run_level(
+            None, "", "m", Workload("test", 3, 2, (1,), 1), 1, bench.PromptFactory(opts), opts
+        )
+    )
+    assert level["warmup_errors"] == ["missing DONE"] and level["ok"] == 1 and level["failed"] == 0
+    result = {"levels": [level]}
+    assert not bench_succeeded(result)
+    monkeypatch.setattr(cli, "run_bench", lambda *args: result)
+    output = tmp_path / "report.json"
+    assert (
+        cli.main(["--base-url", "https://mock.invalid", "--model", "m", "--out", str(output)]) == 1
+    )
+    assert json.loads(output.read_text()) == result

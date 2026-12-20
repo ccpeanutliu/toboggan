@@ -19,8 +19,6 @@ Request 走 /v1/completions、streaming：
 from __future__ import annotations
 
 import asyncio
-import codecs
-import io
 import random
 import time
 from dataclasses import asdict, dataclass
@@ -125,17 +123,20 @@ def build_body(model: str, prompt, max_tokens: int, opts: BenchOptions) -> dict:
 
 async def _sse_lines(response: httpx.Response):
     # 只按 CR、LF、CRLF 切行。Unicode 分隔符可以合法出現在 JSON 字串中。
-    decoder = io.IncrementalNewlineDecoder(codecs.getincrementaldecoder("utf-8")(), True)
-    pending = ""
-    arrived = None
+    pending = b""
+    after_cr = False
     async for chunk in response.aiter_bytes():
         arrived = time.perf_counter()
-        *lines, pending = (pending + decoder.decode(chunk)).split("\n")
+        if not chunk:
+            continue
+        # CR 即可結束一行。若 LF 恰好分到下次讀取，不要多算一個空行。
+        if after_cr:
+            chunk = chunk.removeprefix(b"\n")
+        after_cr = chunk.endswith(b"\r")
+        chunk = chunk.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+        *lines, pending = (pending + chunk).split(b"\n")
         for line in lines:
-            yield line, arrived
-    *lines, pending = (pending + decoder.decode(b"", final=True)).split("\n")
-    for line in lines:
-        yield line, arrived
+            yield line.decode("utf-8"), arrived
     if pending:
         raise ValueError("串流在 SSE 行中途結束")
 

@@ -238,6 +238,7 @@ def test_bench_timing_coverage_and_warmup_failures():
     report = _report()
     detail = report["results"][0]["detail"]
     assert "舊版" in gap_report.render([report])
+    assert "| 5.0 |" not in gap_report.render([report])
     detail["schema"] = 2
     level = detail["levels"][0]
     level.update(first_text_ms={"p50": 12}, first_text_samples=1, tpot_samples=0)

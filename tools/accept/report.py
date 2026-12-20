@@ -101,11 +101,13 @@ def bench_rows(report: dict) -> list[str]:
         name = item["id"][len("server.") : -len(".bench")]
         version = item["detail"].get("schema", 1)
         for level in item["detail"]["levels"]:
+            # 舊報告無法追溯完整串流，不能套用新版的樣本條件。
+            timing = level if version == 2 else {}
             rows.append(
                 f"| {name} | {level['workload']} | {level['concurrency']} | {level['ok']} / {level['requests']} "
-                f"| {_num(level['output_tokens_per_s'])} | {_num((level['ttft_ms'] or {}).get('p50'))} "
-                f"| {_num((level.get('first_text_ms') or {}).get('p50'))} / {level.get('first_text_samples', '—')} "
-                f"| {_num((level['tpot_ms'] or {}).get('p50'), 2)} / {level.get('tpot_samples', '—')} "
+                f"| {_num(level['output_tokens_per_s'])} | {_num((timing.get('ttft_ms') or {}).get('p50'))} "
+                f"| {_num((timing.get('first_text_ms') or {}).get('p50'))} / {timing.get('first_text_samples', '—')} "
+                f"| {_num((timing.get('tpot_ms') or {}).get('p50'), 2)} / {timing.get('tpot_samples', '—')} "
                 f"| {_num(level['prompt_tokens_mean'], 0)} | {'舊版，未驗證串流' if version == 1 else version} |"
             )
     return rows if len(rows) > 2 else []
