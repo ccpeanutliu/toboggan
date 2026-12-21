@@ -48,6 +48,17 @@ def random_uuid() -> str:
     return secrets.token_hex(8)
 
 
+def _token_id(hf, token: str) -> int | None:
+    """查單一 atomic special token 的 id；找不到或落回 unk_token_id 時回傳 None。"""
+    tid = hf.convert_tokens_to_ids(token)
+    if not isinstance(tid, int):
+        return None
+    unk_id = getattr(hf, "unk_token_id", None)
+    if unk_id is not None and tid == unk_id and token != getattr(hf, "unk_token", None):
+        return None
+    return tid
+
+
 @dataclass
 class ServerConfig:
     served_names: list[str]  # 第一個用在 response 的 model 欄位與 metrics label
@@ -70,7 +81,7 @@ class Server:
         # 輸出 detokenizer 用獨立副本，避免輸入 tokenizer 在背景執行緒變動狀態時互相干擾
         self.output_hf = copy.deepcopy(hf)
         self.special_ids = {
-            k: hf.convert_tokens_to_ids(t)
+            k: _token_id(hf, t)
             for k, t in (
                 ("think_start", "<think>"),
                 ("think_end", "</think>"),
@@ -78,8 +89,17 @@ class Server:
                 ("im_end", "<|im_end|>"),
             )
         }
-        self.reasoning_markers = {i for k, i in self.special_ids.items() if k.startswith("think")}
-        self.reasoning_markers.add(hf.convert_tokens_to_ids("<tool_call>"))
+        # 假設 <think>、</think>、<tool_call> 為 tokenizer 的 atomic token（Qwen3 與 tiny 皆如此）；
+        # 若 tokenizer 缺少這些標記或把它們拆成多個 subword，token 級追蹤不會誤判 unk_token_id，但無法偵測被拆開的標記。
+        tool_call_id = _token_id(hf, "<tool_call>")
+        self.reasoning_end_ids = {
+            i for i in (self.special_ids["think_end"], tool_call_id) if i is not None
+        }
+        self.reasoning_markers = {
+            i
+            for i in (self.special_ids["think_start"], self.special_ids["think_end"], tool_call_id)
+            if i is not None
+        }
 
     @property
     def model_name(self) -> str:
@@ -159,6 +179,10 @@ class Generation:
         self.stream = stream
         self.out = OutputProcessor(server.output_hf, stop=stop, prompt_ids=stream.seq.prompt_ids)
         self.parser = parser
+        # 獨立於 OutputProcessor 的 stop 緩衝追蹤 reasoning 狀態，避免長 stop 字串讓
+        # parser.in_reasoning 落後於 token id。初始狀態直接取自 parser（反映 prompt 與設定），
+        # 之後依 Qwen3 parser 規則：忽略開頭 <think>，遇到 </think> 或 <tool_call> 即結束且不再重開。
+        self._in_reasoning = parser is not None and parser.in_reasoning
         self.num_output = 0  # 算進 usage 的 token 數（碰到 stop 字串後的不算）
         self.reasoning_tokens = 0
         self.finish_reason: str | None = None
@@ -174,14 +198,16 @@ class Generation:
             final = u.finished
             last = len(u.new_token_ids) - 1
             for i, t in enumerate(u.new_token_ids):
-                in_reasoning = self.parser is not None and self.parser.in_reasoning
                 # 以 eos 或 stop token 結束：那個 token 不輸出文字，但算進 completion_tokens（和 vLLM 相同）
                 d = self.out.add_tokens(
                     [t], stop_terminated=final and i == last and u.finish_reason == "stop"
                 )
                 self.num_output += 1
-                if in_reasoning and t not in self.server.reasoning_markers:
-                    self.reasoning_tokens += 1
+                if self._in_reasoning:
+                    if t in self.server.reasoning_end_ids:
+                        self._in_reasoning = False
+                    elif t not in self.server.reasoning_markers:
+                        self.reasoning_tokens += 1
                 r, c, k = self._parse(d.text)
                 reasoning, content, calls = reasoning + r, content + c, calls + k
                 if d.stopped_by is not None:
