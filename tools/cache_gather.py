@@ -1,4 +1,4 @@
-"""單一 token decode 的合成 CPU 診斷 fixture。
+"""單一 token decode 的合成 CPU 或 CUDA 診斷 fixture。
 
 僅用於重現 paged KV cache 在單一 token decode 時的讀寫與碎片化配置，不載入任何真實模型。
 參考既有模組：`engine.cache.spec`、`engine.cache.manager`、`engine.core.sequence`。
@@ -65,8 +65,10 @@ def decode_case(
     context: int,
     block_size: int,
     fragmented: bool,
+    *,
+    device: str = "cpu",
 ) -> Iterator[tuple[PagedCacheManager, Batch, torch.Tensor, torch.Tensor]]:
-    """建立單一 token decode 的 CPU 合成情境，結束時保證釋放並檢查 pool。
+    """建立單一 token decode 的合成情境（預設 CPU），結束時保證釋放並檢查 pool。
 
     參數 `context` 包含最後一個待 decode 的 token：
     - 若 `context > 1`，先透過 `PagedCacheView.append_kv` 與 `forward_done` 寫入前
@@ -78,6 +80,11 @@ def decode_case(
     """
     _validate_args(context, block_size, fragmented)
 
+    if device not in ("cpu", "cuda"):
+        raise ValueError("device 必須是 cpu 或 cuda")
+    if device == "cuda" and not torch.cuda.is_available():
+        raise RuntimeError("要求 CUDA，但此環境沒有可用的 CUDA 裝置")
+
     needed_blocks = -(-context // block_size)
     num_blocks = needed_blocks * 2 if fragmented else needed_blocks
     cm = PagedCacheManager(
@@ -85,14 +92,14 @@ def decode_case(
         num_blocks=num_blocks,
         block_size=block_size,
         num_slots=_NUM_SLOTS,
-        device="cpu",
+        device=device,
     )
     if fragmented:
         # pop() 從尾端取出，反轉後依序配出所有偶數 ID 再配奇數 ID，維持 0..num_blocks-1 排列
         order = list(range(0, num_blocks, 2)) + list(range(1, num_blocks, 2))
         cm._free_blocks = list(reversed(order))
 
-    all_k = torch.arange(context * _KV_HEADS * _HEAD_DIM, dtype=torch.float32).view(
+    all_k = torch.arange(context * _KV_HEADS * _HEAD_DIM, dtype=torch.float32, device=device).view(
         context, _KV_HEADS, _HEAD_DIM
     )
     all_v = -all_k
@@ -101,7 +108,7 @@ def decode_case(
     try:
         if context > 1:
             cm.allocate(seq, context - 1)
-            prefill_batch = Batch.from_seqs([seq], is_prefill=True, device="cpu")
+            prefill_batch = Batch.from_seqs([seq], is_prefill=True, device=device)
             prefill_view = cm.view(prefill_batch)
             prefill_view.append_kv(0, 0, all_k[:-1], all_v[:-1])
             prefill_view.forward_done([context - 1])
@@ -109,7 +116,7 @@ def decode_case(
             seq.output_ids.append(0)
 
         cm.allocate(seq, 1)
-        batch = Batch.from_seqs([seq], is_prefill=False, device="cpu")
+        batch = Batch.from_seqs([seq], is_prefill=False, device=device)
         yield cm, batch, all_k[-1:], all_v[-1:]
     finally:
         cm.free(seq)

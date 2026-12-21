@@ -1,9 +1,7 @@
-# M3.5-E2e 輸出可重跑的 CPU cache 診斷報告
+# M3.5-E2f 單步 cache 與 SDPA 診斷
 
-基準 `135f767ed1be778e4b503877ebb60c202023cdf5`，分支 `feat/2026-12-21-m35e2e`。所有交接產物隨分支提交，不需另套 patch。合併後從 main 接續。先核對 `git status --short --branch`、`git rev-parse HEAD` 與 `git worktree list`，保留其他 checkout 的變更。
+基準 `67e2e27e9feb1d32ace1c08b3ab0889a50e23d86`，分支 `feat/m35e2f-decode-profile`。變更和重跑方式都隨分支提交，不需要額外 patch。接手時請先看 `git status --short --branch`、`git rev-parse HEAD` 與 `git worktree list`，保留其他 checkout 的工作。
 
-用 python -m tools.cache_profile --contexts 16 128 512 --block-size 16 --warmup 2 --repeats 7 可重跑 CPU 合成測試，輸出包含環境、池大小、容量試算及兩種分頁的計時中位數。長度含最後一個 token。回歸測試另以長度 1 和 9 核對輸出。容量試算不會改變實際配置。尚未比較 SDPA、真實工作負載、GPU 或端到端效能，不能依此判定最大瓶頸。
+新增 `python -m tools.cache_decode_profile --device cpu --contexts 16 128 512`。以固定前綴重播單步 cache 和 SDPA，核對均勻注意力的解析結果。Mac CPU 的 Ruff 通過，指定測試 43 passed，全測 589 passed、1 skipped。完整指令、限制和長序列誤差見[開發日誌](devlog/2026-12-22-m35e2f.md)。
 
-[指定測試與重跑指令](devlog/2026-12-21-m35e2e.md)的結果為 `16 passed in 1.13s`。完整 CPU 測試另執行 `python -B -m pytest -p no:cacheprovider -q -rs --tb=short`，結果見 PR。尚缺 M0 正式 fixture，實機 GPU、gateway、27B 與正式效能未驗證。
-
-接續 M3.5-E2 的實機 profiler 與端到端對照，分開驗證 SDPA、取樣與同步，再決定優化順序。切分 prefill 留待 M4。
+接續 E2 的 CUDA 實測，先用 `--device cuda` 核對內容，再分開檢視 device kernel、主機等待、取樣與端到端延遲。實機 GPU、M0 正式 fixture、27B 與 gateway 未驗證。切分 prefill 留待 M4。
