@@ -9,7 +9,7 @@
 - assistant 的 `tool_calls[].function.arguments` 從 JSON 字串轉成 dict（chat template 要 mapping）；
   不是合法 JSON 或不是物件時改成 `{}`，對話才能繼續（vLLM 的做法）。空的 `tool_calls` 拿掉。
 - assistant 的 `reasoning` 同時放到 `reasoning_content`（Qwen 的 template 讀後者）；只有 `reasoning_content` 時也接受。
-- `content` 是 None 時改成空字串；tool 訊息的 content 是文字 part 陣列時接成字串（以換行分隔）。
+- `content` 是 None 時改成空字串；所有角色的 content 若是純文字 part 陣列（`{"type": "text", "text": "..."}`）皆以換行接成字串，不支援多模態或格式錯誤的 content 回 400。
 """
 
 from __future__ import annotations
@@ -23,6 +23,36 @@ from engine.server.protocol import APIError
 log = logging.getLogger(__name__)
 
 
+def _normalize_content(content: Any, idx: int) -> str:
+    """把純文字 content（None、字串或 text part 陣列）整理成字串；不合法或多模態一律回 400。"""
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        texts: list[str] = []
+        for j, part in enumerate(content):
+            if not isinstance(part, dict):
+                raise APIError(f"messages[{idx}].content[{j}] must be an object.", param="messages")
+            part_type = part.get("type")
+            if part_type != "text":
+                raise APIError(
+                    f"messages[{idx}].content[{j}] only supports type 'text' (got {part_type!r}).",
+                    param="messages",
+                )
+            text = part.get("text")
+            if not isinstance(text, str):
+                raise APIError(
+                    f"messages[{idx}].content[{j}].text must be a string.", param="messages"
+                )
+            texts.append(text)
+        return "\n".join(texts)
+    raise APIError(
+        f"messages[{idx}].content must be a string, a list of text parts, or null.",
+        param="messages",
+    )
+
+
 def normalize_messages(messages: list[Any]) -> list[dict]:
     out = []
     for i, m in enumerate(messages):
@@ -32,8 +62,7 @@ def normalize_messages(messages: list[Any]) -> list[dict]:
             )
         m = dict(m)
         role = m["role"]
-        if m.get("content") is None:
-            m["content"] = ""
+        m["content"] = _normalize_content(m.get("content"), i)
         if role == "assistant":
             reasoning = m.get("reasoning", m.get("reasoning_content"))
             if reasoning is not None:
@@ -43,10 +72,6 @@ def normalize_messages(messages: list[Any]) -> list[dict]:
                     m.pop("tool_calls")
                 else:
                     m["tool_calls"] = [_tool_call(item) for item in m["tool_calls"]]
-        elif role == "tool" and isinstance(m["content"], list):
-            parts = m["content"]
-            if all(isinstance(p, dict) and p.get("type") == "text" for p in parts):
-                m["content"] = "\n".join(p.get("text", "") for p in parts)
         out.append(m)
     return out
 
