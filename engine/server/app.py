@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
+import functools
 import json
 import logging
 import secrets
@@ -65,6 +67,8 @@ class Server:
         self.metrics = Metrics(config.served_names[0], config.max_model_len)
         self.created = int(time.time())
         hf = tokenizer.hf
+        # 輸出 detokenizer 用獨立副本，避免輸入 tokenizer 在背景執行緒變動狀態時互相干擾
+        self.output_hf = copy.deepcopy(hf)
         self.special_ids = {
             k: hf.convert_tokens_to_ids(t)
             for k, t in (
@@ -153,7 +157,7 @@ class Generation:
     ):
         self.server = server
         self.stream = stream
-        self.out = OutputProcessor(server.tok.hf, stop=stop, prompt_ids=stream.seq.prompt_ids)
+        self.out = OutputProcessor(server.output_hf, stop=stop, prompt_ids=stream.seq.prompt_ids)
         self.parser = parser
         self.num_output = 0  # 算進 usage 的 token 數（碰到 stop 字串後的不算）
         self.reasoning_tokens = 0
@@ -271,6 +275,29 @@ def build_app(server: Server) -> FastAPI:
     def request_id(request: Request) -> str:
         return request.headers.get("X-Request-Id") or random_uuid()
 
+    tok_lock = asyncio.Lock()
+
+    async def run_tokenizer(fn, /, *args, **kwargs):
+        """在背景執行緒執行同步輸入 tokenize，並以單一鎖序列化共享 HF tokenizer 的存取。"""
+        await tok_lock.acquire()
+        loop = asyncio.get_running_loop()
+        call = functools.partial(fn, *args, **kwargs)
+        try:
+            fut = loop.run_in_executor(None, call)
+        except BaseException:
+            tok_lock.release()
+            raise
+
+        def _on_done(done_fut: asyncio.Future) -> None:
+            try:
+                if not done_fut.cancelled():
+                    done_fut.exception()
+            finally:
+                tok_lock.release()
+
+        fut.add_done_callback(_on_done)
+        return await asyncio.shield(fut)
+
     # ---- /health、/v1/models、/metrics ----
 
     @app.get("/health")
@@ -333,8 +360,12 @@ def build_app(server: Server) -> FastAPI:
         kwargs = _template_kwargs(req.chat_template_kwargs, req.reasoning_effort)
         messages = normalize_messages(req.messages)
         try:
-            prompt_ids = server.tok.apply_chat_template(
-                messages, tools=tools, add_generation_prompt=True, **kwargs
+            prompt_ids = await run_tokenizer(
+                server.tok.apply_chat_template,
+                messages,
+                tools=tools,
+                add_generation_prompt=True,
+                **kwargs,
             )
         except Exception as exc:  # jinja 的 TemplateError 等：vLLM 回 400
             raise APIError(f"Chat template error: {exc}") from None
@@ -388,7 +419,7 @@ def build_app(server: Server) -> FastAPI:
         body = await read_json(request)
         req: CompletionRequest = parse_request(body, CompletionRequest)
         server.check_model(req.model)
-        prompt_ids = _completion_prompt(server, req)
+        prompt_ids = await _completion_prompt(server, req, run_tokenizer)
         defaults = server.cfg.generation_defaults
         requested = 16 if req.max_tokens is None else req.max_tokens  # vLLM：null 也當成預設值 16
         max_tokens = resolve_max_tokens(
@@ -642,7 +673,7 @@ async def _chat_stream(
 # ---- completions 的組裝 ----
 
 
-def _completion_prompt(server: Server, req: CompletionRequest) -> list[int]:
+async def _completion_prompt(server: Server, req: CompletionRequest, run_tokenizer) -> list[int]:
     p = req.prompt
     if isinstance(p, list) and len(p) == 1 and isinstance(p[0], (str, list)):
         p = p[0]  # 只有一個 prompt 的 batch 寫法
@@ -651,7 +682,7 @@ def _completion_prompt(server: Server, req: CompletionRequest) -> list[int]:
             raise APIError(
                 "Either prompt or prompt_embeds must be provided and non-empty.", param="prompt"
             )
-        return server.tok.encode(p, add_special_tokens=req.add_special_tokens)
+        return await run_tokenizer(server.tok.encode, p, add_special_tokens=req.add_special_tokens)
     if p and all(isinstance(x, int) for x in p):
         return list(p)
     if not p:
