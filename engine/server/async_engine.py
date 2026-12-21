@@ -23,6 +23,9 @@ from engine.core.sequence import SamplingParams, Sequence
 
 log = logging.getLogger(__name__)
 
+# 連續幾個非空推理 step 全部失敗後，readiness（healthy）轉為 False
+UNHEALTHY_CONSECUTIVE_STEP_FAILURES = 3
+
 
 class EngineOverloaded(RuntimeError):
     pass
@@ -95,6 +98,7 @@ class AsyncEngine:
         self._thread: threading.Thread | None = None
         self._stop = False
         self._closed = False  # engine thread 已經不再收新 request（在鎖內設定與檢查）
+        self._consecutive_step_failures = 0  # 僅由 engine thread 更新
         self.error: BaseException | None = None
 
     # ---- 生命週期 ----
@@ -112,7 +116,12 @@ class AsyncEngine:
 
     @property
     def healthy(self) -> bool:
-        return self.error is None and self._thread is not None and self._thread.is_alive()
+        return (
+            self.error is None
+            and self._thread is not None
+            and self._thread.is_alive()
+            and self._consecutive_step_failures < UNHEALTHY_CONSECUTIVE_STEP_FAILURES
+        )
 
     # ---- 給 API 層 ----
 
@@ -177,6 +186,7 @@ class AsyncEngine:
                     self._wake.clear()
                     continue
                 self.engine.step()
+                self._record_step_outcome()
                 now = monotonic()
                 scheduled_at = self.engine.last_batch_scheduled_at
                 if scheduled_at is not None:
@@ -208,6 +218,15 @@ class AsyncEngine:
                     ),
                 )
             self._active.clear()
+
+    def _record_step_outcome(self) -> None:
+        """依剛結束的非空推理 step 更新連續失敗次數，於派送結果前呼叫。"""
+        if not self.engine.last_step_ran or not self.engine.last_batch:
+            return
+        if all(seq.finish_reason == "error" for seq in self.engine.last_batch):
+            self._consecutive_step_failures += 1
+        else:
+            self._consecutive_step_failures = 0
 
     def _apply_pending(self) -> None:
         with self._lock:
