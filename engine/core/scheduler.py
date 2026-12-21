@@ -1,7 +1,8 @@
 """Scheduler：決定每一步跑哪些 sequence（計畫第 5 節：add、schedule、commit）。
 
 規則：
-- 一次只回 prefill 或 decode 其中一種 batch。waiting 裡有能放進來的 sequence 時先做 prefill。
+- 一次只回 prefill 或 decode 其中一種 batch。已有 running sequence 且可繼續 decode 時，最多只先放一次
+  prefill batch，下一步就輪到 decode（兩邊都能跑時輪流，只有一邊能跑就直接排，不浪費步數）。
 - Admission control：先向 CacheManager 確認空間（KV block 與 state slot）才讓 sequence 進 running；
   放不下就留在 waiting，照到達順序，不跳過前面的。確認時多留下一次 decode 要用的 block，
   避免剛 prefill 完的 sequence 下一步就被搶占（反覆 prefill 又搶占）。
@@ -10,7 +11,8 @@
 - 建構時確認 max_model_len 個位置放得進整個 KV pool；add 時確認 prompt 比 max_model_len 短
   （output 到 max_model_len 就以 "length" 結束）。所以任何一條 sequence 單獨都跑得完，搶占一定能讓
   剩下的 sequence 繼續前進。
-- 沒有 chunked prefill（M4）。一個 prompt 比 max_num_batched_tokens 長時，單獨成一個 batch。
+- 沒有 chunked prefill（M4）。max_num_batched_tokens 是 prefill 併批的軟性 token 預算（不是硬性拒絕
+  或記憶體上限）：單條 prompt 或搶占後 recompute 超過時仍允許單獨成一個 batch，但不再併入其他 sequence。
 
 只看 CacheSpec 換算出來的數字（block 與 slot），不知道模型架構。
 """
@@ -27,7 +29,9 @@ from engine.core.sequence import Batch, Sequence
 @dataclass(frozen=True)
 class SchedulerConfig:
     max_num_seqs: int = 32  # 同時在 running 的 sequence 上限
-    max_num_batched_tokens: int = 8192  # 一個 prefill batch 的 token 上限
+    # prefill 併批的軟性 token 預算（尚未有 chunked prefill，不是記憶體上限）；
+    # 單條 prompt 或 recompute 超過時仍允許單獨成批，不會硬拒也不再併入其他 sequence
+    max_num_batched_tokens: int = 8192
     max_model_len: int = 4096  # prompt 加 output 的位置上限
 
     def __post_init__(self) -> None:
@@ -55,6 +59,9 @@ class Scheduler:
         self.waiting: deque[Sequence] = deque()
         self.running: list[Sequence] = []
         self.num_preemptions = 0
+        self._prefer_decode = (
+            False  # 剛在已有 running sequence 時先跑過一次 prefill，下一步讓 decode 先跑
+        )
 
     # ---- 介面 ----
 
@@ -80,10 +87,20 @@ class Scheduler:
         self.waiting.append(seq)
 
     def schedule(self) -> Batch | None:
+        if self._prefer_decode:
+            batch = self._schedule_decode()
+            self._prefer_decode = False
+            if batch is not None:
+                return batch
+        had_running = bool(self.running)
         batch = self._schedule_prefill()
         if batch is not None:
+            self._prefer_decode = had_running
             return batch
-        return self._schedule_decode()
+        batch = self._schedule_decode()
+        if batch is not None:
+            self._prefer_decode = False
+        return batch
 
     def commit(self, batch: Batch, new_tokens: list[list[int]]) -> list[Sequence]:
         """forward 與取樣完成後呼叫：更新每條 sequence，回傳這一步結束的 sequence（block 與 slot 已歸還）。"""
@@ -147,6 +164,8 @@ class Scheduler:
         self.cache.free(seq)
         if seq in self.running:
             self.running.remove(seq)
+        if not self.running:
+            self._prefer_decode = False  # 沒有 running sequence 時清除偏好，避免影響下一段工作
         seq.status = "finished"
         seq.finish_reason = reason
 
@@ -165,6 +184,7 @@ class Scheduler:
         while self.waiting and len(self.running) + len(picked) < cfg.max_num_seqs:
             seq = self.waiting[0]
             n = seq.num_uncomputed
+            # 軟性併批預算：單條（prompt 或 recompute）超過時仍允許單獨成批，但不再併入第二條
             if picked and tokens + n > cfg.max_num_batched_tokens:
                 break
             need = cache.blocks_for(seq.num_tokens + 1) - len(seq.kv_blocks)

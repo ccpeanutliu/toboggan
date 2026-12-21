@@ -198,3 +198,189 @@ def test_guards_against_misuse():
     s.abort([a])
     assert s.commit(batch, [[7]]) == [] and a.output_ids == [7]
     s.cache.check_idle()
+
+
+def test_sustained_prefill_arrivals_do_not_starve_decode():
+    """兩個 slot 下持續湧入 1-token 短請求，長對話的 decode 間隔有上界且能如期完成。"""
+    s = make(blocks=16, bs=4, slots=2, max_num_seqs=2, max_model_len=32)
+    chat = seq(4, max_tokens=8)
+    s.add(chat)
+    batch, done = run_step(s)
+    assert batch is not None and batch.is_prefill and batch.seqs == [chat]
+    assert len(chat.output_ids) == 1 and not done
+
+    short_jobs: list[Sequence] = []
+    completed_shorts = 0
+    shorts_before_chat_done = 0
+    chat_finish_step: int | None = None
+    max_prefill_streak = 0
+    prefill_streak = 0
+
+    for step in range(1, 65):
+        job = seq(1, max_tokens=1)
+        short_jobs.append(job)
+        s.add(job)
+        chat_was_running = chat in s.running
+        batch, done = run_step(s)
+        assert batch is not None
+        if chat_was_running:
+            if batch.is_prefill:
+                prefill_streak += 1
+                max_prefill_streak = max(max_prefill_streak, prefill_streak)
+            else:
+                prefill_streak = 0
+        for finished_seq in done:
+            if finished_seq is chat:
+                chat_finish_step = step
+            else:
+                completed_shorts += 1
+                if chat_finish_step is None:
+                    shorts_before_chat_done += 1
+
+    assert chat.finished and chat.finish_reason == "length"
+    assert len(chat.output_ids) == 8
+    assert chat_finish_step == 14
+    assert max_prefill_streak == 1
+    assert shorts_before_chat_done > 0
+
+    drain_steps = 0
+    while s.has_unfinished():
+        batch, done = run_step(s)
+        assert batch is not None
+        completed_shorts += sum(1 for x in done if x is not chat)
+        drain_steps += 1
+        assert drain_steps < 64
+
+    assert completed_shorts == len(short_jobs)
+    assert all(j.finished for j in short_jobs)
+    assert s.schedule() is None
+    s.cache.check_idle()
+
+
+def test_fairness_resets_after_idle_and_abort():
+    """abort 或自然跑完進入閒置後，不殘留上一輪的 decode 偏好狀態。"""
+    s = make(max_num_seqs=4, slots=4)
+    a, b = seq(2, max_tokens=5), seq(2, max_tokens=5)
+    s.add(a)
+    run_step(s)
+    s.add(b)
+    batch, _ = run_step(s)
+    assert batch is not None and batch.is_prefill and batch.seqs == [b]
+    # 此時剛在已有 running 時做過一次 prefill，全部 abort 後狀態應歸零
+    s.abort([a, b])
+    assert not s.has_unfinished() and s.schedule() is None
+    s.cache.check_idle()
+
+    c, d, e = seq(2, max_tokens=5), seq(2, max_tokens=5), seq(2, max_tokens=5)
+    s.add(c)
+    batch, _ = run_step(s)
+    assert batch is not None and batch.is_prefill and batch.seqs == [c]
+    s.add(d)
+    batch, _ = run_step(s)
+    assert batch is not None and batch.is_prefill and batch.seqs == [d]
+    s.add(e)
+    batch, _ = run_step(s)
+    assert batch is not None and not batch.is_prefill and batch.seqs == [c, d]
+    batch, _ = run_step(s)
+    assert batch is not None and batch.is_prefill and batch.seqs == [e]
+    while s.has_unfinished():
+        run_step(s, token=EOS)
+    s.cache.check_idle()
+
+    # 自然跑完進入閒置後，下一段工作同樣允許在已有 running 時先放一次 prefill
+    p, q = seq(2, max_tokens=4), seq(2, max_tokens=4)
+    s.add(p)
+    run_step(s)
+    s.add(q)
+    batch, _ = run_step(s)
+    assert batch is not None and batch.is_prefill and batch.seqs == [q]
+    s.abort([p, q])
+    s.cache.check_idle()
+
+
+def test_no_admission_room_falls_back_to_decode_without_wasting_step():
+    """waiting 有請求但 slot 已滿時，直接排 decode 不浪費步數，有空位後立刻 prefill。"""
+    s = make(blocks=8, bs=4, slots=2, max_num_seqs=2, max_model_len=32)
+    a, b, c = seq(4, max_tokens=3), seq(4, max_tokens=3), seq(2, max_tokens=2)
+    s.add(a)
+    s.add(b)
+    batch, _ = run_step(s)
+    assert batch is not None and batch.is_prefill and batch.seqs == [a, b]
+    s.add(c)
+    batch, _ = run_step(s)
+    assert batch is not None and not batch.is_prefill and batch.seqs == [a, b]
+    batch, done = run_step(s)
+    assert batch is not None and not batch.is_prefill and done == [a, b]
+    batch, _ = run_step(s)
+    assert batch is not None and batch.is_prefill and batch.seqs == [c]
+    batch, done = run_step(s)
+    assert batch is not None and not batch.is_prefill and done == [c]
+    assert s.schedule() is None
+    s.cache.check_idle()
+
+
+def test_max_num_batched_tokens_is_soft_prefill_packing_budget():
+    """max_num_batched_tokens 為軟性併批預算：超長單條可單獨執行，其餘照 FIFO 與總量上限併批。"""
+    # 17 token prompt 對預算 4：單獨成批，不併入第二條；後續短請求依正常總量上限併批
+    s = make(blocks=16, bs=4, slots=4, max_num_seqs=4, max_num_batched_tokens=4, max_model_len=32)
+    oversized = seq(17, max_tokens=2)
+    small1, small2, small3 = seq(2, max_tokens=2), seq(2, max_tokens=2), seq(1, max_tokens=2)
+    for x in (oversized, small1, small2, small3):
+        s.add(x)
+    batch, _ = run_step(s)
+    assert batch is not None and batch.is_prefill and batch.seqs == [oversized]
+    assert batch.num_tokens == 17
+    assert list(s.waiting) == [small1, small2, small3]
+    batch, _ = run_step(s)
+    assert batch is not None and batch.is_prefill and batch.seqs == [small1, small2]
+    assert batch.num_tokens == 4
+    assert list(s.waiting) == [small3]
+    batch, done = run_step(s)
+    assert batch is not None and not batch.is_prefill and done == [oversized, small1, small2]
+    batch, _ = run_step(s)
+    assert batch is not None and batch.is_prefill and batch.seqs == [small3]
+    batch, done = run_step(s)
+    assert batch is not None and not batch.is_prefill and done == [small3]
+    s.cache.check_idle()
+
+    # FIFO 順序：前面是短請求、後面是超長請求時不插隊，超長請求輪到時單獨成批
+    s2 = make(blocks=16, bs=4, slots=4, max_num_seqs=4, max_num_batched_tokens=4, max_model_len=32)
+    first, oversized2, third = seq(2, max_tokens=3), seq(17, max_tokens=2), seq(1, max_tokens=2)
+    for x in (first, oversized2, third):
+        s2.add(x)
+    batch, _ = run_step(s2)
+    assert batch is not None and batch.is_prefill and batch.seqs == [first]
+    assert list(s2.waiting) == [oversized2, third]
+    batch, _ = run_step(s2)
+    assert batch is not None and batch.is_prefill and batch.seqs == [oversized2]
+    assert batch.num_tokens == 17 and list(s2.waiting) == [third]
+    batch, done = run_step(s2)
+    assert batch is not None and not batch.is_prefill and done == [oversized2]
+    batch, _ = run_step(s2)
+    assert batch is not None and batch.is_prefill and batch.seqs == [third]
+    while s2.has_unfinished():
+        run_step(s2)
+    s2.cache.check_idle()
+
+    # 搶占後的 recompute 若超過預算，同樣允許單獨重新 prefill，不併入後面的請求
+    s3 = make(blocks=4, bs=4, slots=4, max_num_seqs=4, max_num_batched_tokens=4, max_model_len=16)
+    a, b = seq(3, max_tokens=10), seq(3, max_tokens=10)
+    s3.add(a)
+    s3.add(b)
+    run_step(s3)
+    run_step(s3)
+    steps = 0
+    while not b.num_preemptions:
+        run_step(s3)
+        steps += 1
+        assert steps < 20
+    recompute_tokens = b.num_tokens
+    c = seq(1, max_tokens=2)
+    s3.add(c)
+    s3.abort([a])
+    batch, _ = run_step(s3)
+    assert batch is not None and batch.is_prefill and batch.seqs == [b]
+    assert batch.num_tokens == recompute_tokens and batch.num_tokens > 4
+    assert list(s3.waiting) == [c]
+    s3.abort([b, c])
+    s3.cache.check_idle()

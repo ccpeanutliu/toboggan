@@ -41,7 +41,15 @@ def build_parser() -> argparse.ArgumentParser:
     # 跑起來必需的 vLLM 同名 flag
     p.add_argument("--dtype", default="auto", choices=("auto", "bfloat16", "float32", "float16"))
     p.add_argument("--max-num-seqs", type=int, default=32)
-    p.add_argument("--max-num-batched-tokens", type=int, default=8192)
+    p.add_argument(
+        "--max-num-batched-tokens",
+        type=int,
+        default=8192,
+        help=(
+            "prefill 併批的軟性 token 預算（尚未有 chunked prefill，不是記憶體上限）；"
+            "單條 prompt 或 recompute 超過時仍會單獨成批執行"
+        ),
+    )
     p.add_argument("--block-size", type=int, default=16)
     p.add_argument("--num-gpu-blocks-override", type=int, default=None)
     p.add_argument(
