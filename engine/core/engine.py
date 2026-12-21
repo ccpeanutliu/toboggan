@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
+from time import monotonic
 
 import torch
 
@@ -57,6 +58,7 @@ class LLMEngine:
         self.num_steps = 0
         self.last_step_ran = False
         self.last_batch: list[Sequence] = []
+        self.last_batch_scheduled_at: float | None = None
 
     def validate(self, seq: Sequence) -> None:
         """只看設定的檢查（token id 範圍、長度），不改任何狀態。不通過丟 ValueError。"""
@@ -95,6 +97,7 @@ class LLMEngine:
         batch = self.scheduler.schedule()
         self.last_step_ran = batch is not None
         self.last_batch = [] if batch is None else list(batch.seqs)
+        self.last_batch_scheduled_at = monotonic() if self.last_batch else None
         if batch is None:
             return []
         self.num_steps += 1
