@@ -12,9 +12,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
-import time
 from collections import deque
 from dataclasses import dataclass, field
+from time import monotonic
 
 import torch
 
@@ -44,7 +44,7 @@ class StepUpdate:
 
 @dataclass
 class RequestTimes:
-    arrival: float = field(default_factory=time.monotonic)
+    arrival: float = field(default_factory=lambda: monotonic())
     first_scheduled: float | None = None
     first_token: float | None = None
     finished: float | None = None
@@ -177,11 +177,13 @@ class AsyncEngine:
                     self._wake.clear()
                     continue
                 self.engine.step()
-                now = time.monotonic()
-                for seq in self.engine.last_batch:
-                    s = self._active.get(seq.seq_id)
-                    if s is not None and s.times.first_scheduled is None:
-                        s.times.first_scheduled = now
+                now = monotonic()
+                scheduled_at = self.engine.last_batch_scheduled_at
+                if scheduled_at is not None:
+                    for seq in self.engine.last_batch:
+                        s = self._active.get(seq.seq_id)
+                        if s is not None and s.times.first_scheduled is None:
+                            s.times.first_scheduled = scheduled_at
                 self._dispatch(now)
             # 停止：還沒結束的 request 都 abort，cache 全部歸還（graceful drain 在 M7）
             with self._lock:
@@ -190,7 +192,7 @@ class AsyncEngine:
             for s in list(self._active.values()):
                 if not s.seq.finished:
                     self.engine.abort(s.seq)
-            self._dispatch(time.monotonic())
+            self._dispatch(monotonic())
         except BaseException as exc:  # engine 本身壞了：結束所有 request
             log.exception("engine thread 停止")
             with self._lock:
@@ -221,7 +223,7 @@ class AsyncEngine:
             if s.seq.seq_id in self._active and not s.seq.finished:
                 self.engine.abort(s.seq)
         if aborts:
-            self._dispatch(time.monotonic())
+            self._dispatch(monotonic())
 
     def _dispatch(self, now: float) -> None:
         for seq_id, s in list(self._active.items()):

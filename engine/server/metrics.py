@@ -135,7 +135,7 @@ class Metrics:
         tt = times.token_times
         for a, b in zip(tt, tt[1:], strict=False):
             self.itl.observe(b - a)
-        end = times.finished or (tt[-1] if tt else None)
+        end = times.finished if times.finished is not None else (tt[-1] if tt else None)
         if end is not None:
             self.e2e.observe(end - times.arrival)
         if times.first_scheduled is not None:
