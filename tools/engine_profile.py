@@ -135,7 +135,8 @@ def _truncate_kernel_name(name: str) -> str:
 
 def _extract_profile_metrics(prof: profile, mode: str, is_cuda: bool) -> dict[str, Any]:
     """從 torch.profiler.profile 擷取 sampler、SDPA、aten::item 與 CUDA 裝置事件指標。"""
-    averages = prof.key_averages()
+    # record_function 在 CUDA 也會留下同名註記。呼叫次數只計主機事件。
+    averages = [e for e in prof.key_averages() if e.device_type == torch.autograd.DeviceType.CPU]
     sampler_calls = sum(int(e.count) for e in averages if e.key == SAMPLER_EVENT_NAME)
     sampler_cpu_us = sum(float(e.cpu_time_total) for e in averages if e.key == SAMPLER_EVENT_NAME)
     sdpa_calls = sum(int(e.count) for e in averages if e.key == SDPA_EVENT_NAME)
@@ -163,15 +164,15 @@ def _extract_profile_metrics(prof: profile, mode: str, is_cuda: bool) -> dict[st
     kernel_event_count = 0
     for evt in cuda_device_events:
         lower_name = evt.name.lower()
-        if "memcpy" in lower_name or "memset" in lower_name:
+        if evt.is_user_annotation or "memcpy" in lower_name or "memset" in lower_name:
             continue
-        dur_us = float(evt.time_range.elapsed())
+        dur_us = float(evt.time_range.elapsed_us())
         kernel_us_by_name[evt.name] = kernel_us_by_name.get(evt.name, 0.0) + dur_us
         kernel_event_count += 1
 
     if kernel_event_count == 0:
         raise RuntimeError(
-            f"{mode} 在 CUDA 模式下未收集到任何裝置 kernel 事件（排除 Memcpy/Memset 後為 0）"
+            f"{mode} 在 CUDA 模式下未收集到任何裝置 kernel 事件（排除註記與 Memcpy/Memset 後為 0）"
         )
 
     top_kernels = [
@@ -237,6 +238,9 @@ def _run_mode(
 
     _validate_run(engine, seqs, mode, max_tokens, expected_ids)
     prof_metrics = _extract_profile_metrics(prof, mode, is_cuda)
+
+    if prof_metrics["sampler_calls"] != max_tokens:
+        raise RuntimeError(f"{mode} 的 sampler 呼叫次數與生成 token 數不符")
 
     median_ns = float(statistics.median(samples_ns))
     return {
