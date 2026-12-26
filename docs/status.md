@@ -1,6 +1,6 @@
 # 狀態
 
-最後更新：2026-12-22
+最後更新：2026-12-26
 
 先讀[現行目標](CONTEXT.md)和[本輪交接](HANDOFF.md)。[第一輪架構審查](audit/AUDIT.md)已有 Windows CPU [驗證紀錄](devlog/2026-12-17-architecture-audit.md)。Mac CPU 複核與三方審查已彙整於 [M3.5 計畫](audit/2026-12-20-m35a.md)。正式替換門檻為同條件下至少追平 vLLM。Qwen4 暫緩，原有工件保留為歷史紀錄。
 
@@ -10,7 +10,7 @@
 | M1 Qwen3.8-27B 單一 sequence 的正確 forward | 進行中（替身模型已通過） | 替身模型 Qwen3.5-0.8B 在 CPU 上 fp32 與 bf16 各 20/20 通過；27B 與 GPU 上的驗收還沒做 |
 | M2 Engine loop 與雙 cache | 進行中（Mac 上的驗收已通過） | 邏輯與不變性在 CPU 上驗證完；GPU 上的驗收未驗證 |
 | M3 OpenAI-compatible server | 進行中（Mac 上的實作與測試完成） | 驗收的兩項（fixture 比對、gateway 整合測試）要等 GPU 環境的 fixture 與 owner 的回答 |
-| M3.5 驗收可信度與架構修正 | A、B、C1、C2、D1、D2、D3、E1、E2a、E2b、E2c、E2d、E2e、E2f、E2g 已在 CPU 驗證 | [B](devlog/2026-12-20-m35b.md) 涵蓋串流與計時。[C1](devlog/2026-12-20-m35c1.md) 隔離失敗批次對後續取樣的影響。[C2](devlog/2026-12-21-m35c2.md) 分開記錄首次排程和完成時間。[D1](devlog/2026-12-21-m35d1.md) 修正連續推論失敗時的健康檢查。[D2](devlog/2026-12-21-m35d2.md) 將輸入分詞移出事件迴圈。[D3](devlog/2026-12-21-m35d3.md) 修正分段訊息與推理計數。[E1](devlog/2026-12-21-m35e1.md) 限制 decode 等待步數。[E2a](devlog/2026-12-21-m35e2a-r2.md) 核對 GDN 與 KV 池的實際預留。[E2b](devlog/2026-12-21-m35e2b.md) 比較 GDN slot 數對 KV 容量的影響。[E2c](devlog/2026-12-21-m35e2c.md) 重播連續與分散 KV 分頁的單步解碼。[E2d](devlog/2026-12-21-m35e2d.md) 分開量測索引建構與 KV gather。[E2e](devlog/2026-12-21-m35e2e.md) 輸出可重跑的 CPU cache 診斷報告。[E2f](devlog/2026-12-22-m35e2f.md) 分開量測單步 cache、SDPA 與同步等待，另通過 RTX 4070 SUPER 的 18 組合成案例。[E2g](devlog/2026-12-22-m35e2g.md) 分離引擎整段延遲和 profiler 重播，在 Mac CPU 的 0.8B 與 RTX 4070 SUPER 的 tiny 各驗證四組 |
+| M3.5 驗收可信度與架構修正 | 本機開發與回歸已完成 | [A～E 收尾核對](#m35-本機開發收尾) 與 [E2l 實測](devlog/2026-12-26-m35e2l.md) |
 | M4 效能 | 未開始 | |
 | M5 DeepSeek-V4.1-Flash-1214 | 未開始 | 先驗純文字路徑、量化與記憶體需求，待更新 M0 清單 |
 | M6 Prefix caching 與 MTP | 未開始 | |
@@ -55,6 +55,24 @@
 | gateway 整合測試通過 | 未開始：要 owner 回答放在哪裡 |
 | GPU 上 | 未驗證（KV cache 大小的計算、bf16、吞吐） |
 
+## M3.5 本機開發收尾
+
+依 [M3.5 審查整合](audit/2026-12-20-m35a.md) 的 A 至 E 逐項核對。下列本機開發與回歸已有證據，未列出其他必做的 E2 子項。本輪整合 E2h 至 E2l。正式環境驗收另依 M0 至 M4 追蹤。
+
+| 範圍 | 核對結果 | 證據 |
+| --- | --- | --- |
+| A 驗收可信度 | 權重指紋、重跑隔離、HTTP 錯誤、CUDA 實算探測和失敗報告均有回歸測試 | [A1～A6 測試索引](audit/2026-12-20-m35a.md)、[日誌](devlog/2026-12-20-m35a.md) |
+| B 串流與計時 | 驗證串流結尾與 usage，區分首個事件、可見文字和引擎首 token | [B](devlog/2026-12-20-m35b.md) |
+| C 引擎 | 隔離失敗請求與後續取樣，分開排程和運算時間 | [C1](devlog/2026-12-20-m35c1.md)、[C2](devlog/2026-12-21-m35c2.md) |
+| D 伺服器 | 連續失敗反映至 readiness，分詞移出事件迴圈，核對分段文字與推理計數 | [D1](devlog/2026-12-21-m35d1.md)、[D2](devlog/2026-12-21-m35d2.md)、[D3](devlog/2026-12-21-m35d3.md) |
+| E1 排程 | 限制連續 prefill 造成的 decode 延後。單條超長 prefill 仍可獨自成批，切分留待 M4 | [E1](devlog/2026-12-21-m35e1.md)、[排程測試](../tests/unit/test_scheduler.py) |
+| E2 記憶體與 cache | 核對 GDN slot 與 KV 預留，重播分頁解碼，拆開索引、gather、SDPA 與等待 | [E2a](devlog/2026-12-21-m35e2a-r2.md)、[b](devlog/2026-12-21-m35e2b.md)、[c](devlog/2026-12-21-m35e2c.md)、[d](devlog/2026-12-21-m35e2d.md)、[e](devlog/2026-12-21-m35e2e.md)、[f](devlog/2026-12-22-m35e2f.md) |
+| E2 延遲與運算 | 從引擎、HTTP、prefill 和 decode 追至矩陣投影與 kernel 啟動。RTX 4070 SUPER 上用 0.8B 做了兩筆 HF 正確性抽測 | [E2g](devlog/2026-12-22-m35e2g.md)、[h](devlog/2026-12-26-m35e2h.md)、[i](devlog/2026-12-26-m35e2i.md)、[j](devlog/2026-12-26-m35e2j.md)、[k](devlog/2026-12-26-m35e2k.md)、[l](devlog/2026-12-26-m35e2l.md) |
+
+**交給 M4 的建議順序**。先在可重現的基準下驗證融合 RMSNorm，再評估 GDN 遞迴與 CUDA graph。前兩項都要保留 PyTorch reference、檢查精度與狀態更新、重跑 M1/M2，並直接比較未啟用 profiler 的時間。切分 prefill 另需覆蓋 KV、GDN、取消及 recompute。這是候選順序，正式硬體與流量的結果可改變排序。
+
+**仍缺的正式證據**。先依[現行模型決策](decisions/0001-models-and-performance.md)準備 Qwen3.8-27B 的 M0 設定。現有 A100/H100 範例仍含已暫緩的 Qwen4。再取得正式機 gap、golden、fixture 和 vLLM 基準，補 27B、gateway 及 Chatbot、RAG、Batch 的對照。正式替換門檻為同條件下至少追平 vLLM，見[現行目標](CONTEXT.md)。替身模型不代替正式驗收。
+
 ## M0
 
 
@@ -93,7 +111,7 @@ GPU 環境的執行方式見 [m0-runbook.md](m0-runbook.md)。
 
 ### 下一步
 
-開發端接續 M3.5-E2 的 HTTP 路徑與正式工作負載對照，確認同步與核心耗時，再決定優化順序。切分 prefill 留待 M4。下列 M0 實機準備可並行。
+M3.5 本機工作已收尾。依現行模型清單準備正式 M0 實測。
 
 1. Owner 確認 [open-questions.md](open-questions.md) 裡關於 `/var/run/docker.sock`、NVIDIA container toolkit 與主機條件的問題。
 2. 準備環境包（amd64 的版本已經在 2026-12-09 建好一份，放在 `dist/`，不在版本控制裡）與 vLLM 的 image。

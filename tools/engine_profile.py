@@ -16,67 +16,27 @@
 
 from __future__ import annotations
 
-import argparse
 import json
-import os
 import statistics
 import sys
-import time
-from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 
 import torch
 from torch.profiler import ProfilerActivity, profile, record_function
 
-os.environ.setdefault("HF_HUB_OFFLINE", "1")
-os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+from tools.common.single_request import (
+    build_engine,
+    measure_direct,
+    parse_args,
+    sampling_modes,
+    validate_run,
+)
 
-DTYPES: dict[str, torch.dtype] = {
-    "fp32": torch.float32,
-    "bf16": torch.bfloat16,
-}
-BLOCK_SIZE = 16
 SAMPLER_EVENT_NAME = "engine.sampler"
 SDPA_EVENT_NAME = "aten::scaled_dot_product_attention"
 ITEM_EVENT_NAME = "aten::item"
 CUDA_SYNC_EVENT_NAMES = frozenset({"cudaStreamSynchronize", "cudaDeviceSynchronize"})
 MAX_KERNEL_NAME_LEN = 160
-
-
-def _bounded_int(low: int, high: int) -> Callable[[str], int]:
-    """建立整數區間驗證器，供 argparse 在載入模型前拒絕無效參數。"""
-
-    def _parse(value: str) -> int:
-        try:
-            parsed = int(value)
-        except ValueError as exc:
-            raise argparse.ArgumentTypeError(f"必須是整數，收到 {value!r}") from exc
-        if not (low <= parsed <= high):
-            raise argparse.ArgumentTypeError(f"數值必須介於 {low} 與 {high} 之間，收到 {parsed}")
-        return parsed
-
-    return _parse
-
-
-def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    """解析並驗證 CLI 參數；遇到無效參數或不可用的 CUDA 時直接以 argparse 錯誤結束。"""
-    ap = argparse.ArgumentParser(prog="python -m tools.engine_profile")
-    ap.add_argument("--model-dir", required=True, help="本機模型目錄路徑")
-    ap.add_argument("--device", default="cpu", choices=("cpu", "cuda"))
-    ap.add_argument("--dtype", default="fp32", choices=tuple(DTYPES))
-    ap.add_argument("--prompt-tokens", type=_bounded_int(1, 2048), default=16)
-    ap.add_argument("--max-tokens", type=_bounded_int(1, 128), default=4)
-    ap.add_argument("--seed", type=_bounded_int(0, 2147483647), default=23)
-    ap.add_argument("--warmup", type=_bounded_int(0, 50), default=1)
-    ap.add_argument("--repeats", type=_bounded_int(1, 100), default=3)
-    args = ap.parse_args(argv)
-
-    if not Path(args.model_dir).is_dir():
-        ap.error("--model-dir 必須是存在的本機目錄")
-    if args.device == "cuda" and not torch.cuda.is_available():
-        ap.error("指定了 --device cuda，但目前 CUDA 不可用（不自動退回 CPU）")
-    return args
 
 
 def _make_synthetic_prompt(prompt_tokens: int, vocab_size: int, seed: int) -> list[int]:
@@ -96,34 +56,6 @@ class _ProfiledSampler:
     def __call__(self, logits: torch.Tensor, seqs: list[Any]) -> list[int]:
         with record_function(self._label):
             return self._sampler(logits, seqs)
-
-
-def _validate_run(
-    engine: Any,
-    seqs: list[Any],
-    mode: str,
-    max_tokens: int,
-    expected_ids: list[int] | None,
-) -> list[int]:
-    """驗證單次 generate() 結果、輸出一致性與 KV/GDN cache 閒置狀態。"""
-    if len(seqs) != 1:
-        raise RuntimeError(f"{mode} 預期回傳 1 條 sequence，實際為 {len(seqs)}")
-    seq = seqs[0]
-    if seq.error is not None:
-        raise RuntimeError(f"{mode} 生成發生錯誤：{seq.error!r}") from seq.error
-    if seq.finish_reason != "length":
-        raise RuntimeError(f"{mode} finish_reason 預期為 'length'，實際為 {seq.finish_reason!r}")
-    if len(seq.output_ids) != max_tokens:
-        raise RuntimeError(f"{mode} 輸出 token 數預期為 {max_tokens}，實際為 {len(seq.output_ids)}")
-    try:
-        engine.cache.check_idle()
-    except Exception as exc:
-        raise RuntimeError(f"{mode} 結束後 cache 未回到閒置狀態：{exc}") from exc
-
-    output_ids = list(seq.output_ids)
-    if expected_ids is not None and output_ids != expected_ids:
-        raise RuntimeError(f"{mode} 不同次執行（含 profiler 重播）的輸出 token IDs 不一致")
-    return output_ids
 
 
 def _truncate_kernel_name(name: str) -> str:
@@ -204,23 +136,9 @@ def _run_mode(
     is_cuda: bool,
 ) -> dict[str, Any]:
     """執行單一取樣模式的暖身、計時重複與獨立 profiler 重播。"""
-    expected_ids: list[int] | None = None
-
-    for _ in range(warmup):
-        seqs = engine.generate([prompt_ids], params)
-        expected_ids = _validate_run(engine, seqs, mode, max_tokens, expected_ids)
-
-    samples_ns: list[int] = []
-    for _ in range(repeats):
-        if is_cuda:
-            torch.cuda.synchronize()
-        t0 = time.perf_counter_ns()
-        seqs = engine.generate([prompt_ids], params)
-        if is_cuda:
-            torch.cuda.synchronize()
-        elapsed_ns = time.perf_counter_ns() - t0
-        expected_ids = _validate_run(engine, seqs, mode, max_tokens, expected_ids)
-        samples_ns.append(elapsed_ns)
+    samples_ns, expected_ids = measure_direct(
+        engine, prompt_ids, mode, params, warmup=warmup, repeats=repeats, is_cuda=is_cuda
+    )
 
     activities = [ProfilerActivity.CPU]
     if is_cuda:
@@ -236,7 +154,7 @@ def _run_mode(
     finally:
         engine.sampler = original_sampler
 
-    _validate_run(engine, seqs, mode, max_tokens, expected_ids)
+    validate_run(engine, seqs, mode, max_tokens, expected_ids)
     prof_metrics = _extract_profile_metrics(prof, mode, is_cuda)
 
     if prof_metrics["sampler_calls"] != max_tokens:
@@ -257,51 +175,10 @@ def _run_mode(
 
 def main(argv: list[str] | None = None) -> int:
     """CLI 進入點：載入本機模型、執行 greedy 與 sample 診斷並輸出單一 JSON 物件。"""
-    args = _parse_args(argv)
-
-    from engine.core.engine import EngineConfig, LLMEngine
-    from engine.core.scheduler import SchedulerConfig
-    from engine.core.sequence import SamplingParams
-    from engine.loader.safetensors import load_qwen3_8
-
+    args = parse_args(argv, "python -m tools.engine_profile")
+    engine = build_engine(args)
+    prompt_ids = _make_synthetic_prompt(args.prompt_tokens, engine.model.cfg.vocab_size, args.seed)
     is_cuda = args.device == "cuda"
-    model, _ = load_qwen3_8(str(args.model_dir), DTYPES[args.dtype], args.device)
-    prompt_ids = _make_synthetic_prompt(args.prompt_tokens, model.cfg.vocab_size, args.seed)
-    max_len = args.prompt_tokens + args.max_tokens + 1
-    num_kv_blocks = (max_len + BLOCK_SIZE - 1) // BLOCK_SIZE
-    engine = LLMEngine(
-        model,
-        EngineConfig(
-            num_kv_blocks=num_kv_blocks,
-            block_size=BLOCK_SIZE,
-            scheduler=SchedulerConfig(
-                max_num_seqs=1,
-                max_num_batched_tokens=max_len,
-                max_model_len=max_len,
-            ),
-            seed=args.seed,
-        ),
-    )
-
-    modes = (
-        (
-            "greedy",
-            SamplingParams(
-                temperature=0.0,
-                max_tokens=args.max_tokens,
-                ignore_eos=True,
-            ),
-        ),
-        (
-            "sample",
-            SamplingParams(
-                temperature=1.0,
-                max_tokens=args.max_tokens,
-                ignore_eos=True,
-                seed=args.seed,
-            ),
-        ),
-    )
     rows = [
         _run_mode(
             engine,
@@ -313,7 +190,7 @@ def main(argv: list[str] | None = None) -> int:
             max_tokens=args.max_tokens,
             is_cuda=is_cuda,
         )
-        for mode, params in modes
+        for mode, params in sampling_modes(args)
     ]
 
     report = {
