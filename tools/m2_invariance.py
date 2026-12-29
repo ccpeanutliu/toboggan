@@ -5,6 +5,8 @@
 prompt 用 tools.golden 的 20 個固定 prompt（照 config 的 thinking 設定套 chat template）。
 單獨跑用 M1 的 greedy（連續 cache）；一起跑用 LLMEngine（paged cache、scheduler、sampler）。
 結果寫到 <work_dir>/m2/invariance-<model>-<dtype>.json。結束碼：0 全部相同；1 有不同。
+加 --request-local 時只改投影和正規化的分組。加 --decode-graphs 2 8 時只重播
+這兩種批次大小的多請求 GDN 解碼。計時含首次建圖，選用模式的報告有獨立後綴。
 """
 
 from __future__ import annotations
@@ -42,11 +44,29 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max-prompt-tokens", type=int, default=1024, help="比這長的 prompt 不用")
     ap.add_argument("--max-num-seqs", type=int, default=8)
     ap.add_argument("--block-size", type=int, default=16)
+    ap.add_argument(
+        "--request-local", action="store_true", help="M4-C 實驗：依請求切分投影和正規化"
+    )
+    ap.add_argument("--hf-conv", action="store_true", help="M4-C 實驗：sm89 BF16 用 HF 分組卷積")
+    ap.add_argument(
+        "--decode-graphs",
+        type=int,
+        nargs="+",
+        default=[],
+        help="M4-D 重播 GDN 解碼的批次大小，需要 --request-local",
+    )
     args = ap.parse_args(argv)
 
     cfg = load_config(args.config)
     mcfg = model_config(cfg, args.model)
-    model, _ = load_qwen3_8(mcfg["path"], DTYPES[args.dtype], args.device)
+    model, _ = load_qwen3_8(
+        mcfg["path"],
+        DTYPES[args.dtype],
+        args.device,
+        request_local=args.request_local,
+        hf_conv=args.hf_conv,
+        decode_graphs=tuple(args.decode_graphs),
+    )
     golden = mcfg.get("golden", {})
     tok = Tokenizer(golden.get("tokenizer_path") or mcfg["path"])
     thinking = golden.get("thinking", {})
@@ -109,17 +129,28 @@ def main(argv: list[str] | None = None) -> int:
         "block_size": bs,
         "steps": eng.num_steps,
         "preemptions": eng.scheduler.num_preemptions,
+        "request_local": args.request_local,
+        "hf_conv": args.hf_conv,
+        "decode_graphs": args.decode_graphs,
+        "graph_steps": model.decode_graphs.replays if model.decode_graphs else 0,
         "seconds_alone": round(t_alone, 1),
         "seconds_batched": round(t_batch, 1),
         "same": same,
         "skipped_prompts": skipped,
         "results": results,
     }
-    out = Path(cfg["run"]["work_dir"]) / "m2" / f"invariance-{args.model}-{args.dtype}.json"
+    suffix = "-request-local" if args.request_local else ""
+    if args.hf_conv:
+        suffix += "-hf-conv"
+    if args.decode_graphs:
+        suffix += "-graphs-" + "-".join(map(str, args.decode_graphs))
+    out = Path(cfg["run"]["work_dir"]) / "m2" / f"invariance-{args.model}-{args.dtype}{suffix}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(report, ensure_ascii=False, indent=2))
     if skipped:
         print(f"[m2] 超過 --max-prompt-tokens 沒有比對：{skipped}")
+    if args.decode_graphs:
+        print(f"[m2] CUDA graph 重播 {report['graph_steps']} 步，混批計時含首次建圖")
     print(f"[m2] {same}/{len(results)} 相同；單獨 {t_alone:.0f}s、一起 {t_batch:.0f}s；報告：{out}")
     return 0 if same == len(results) else 1
 

@@ -18,6 +18,7 @@ from engine.cache.view import CacheView
 from engine.kernels.registry import Kernels
 from engine.models.config import Qwen3_8Config
 from engine.models.layers.common import Weight
+from engine.models.layers.request_ops import RequestOps
 
 
 class GatedAttention(nn.Module):
@@ -45,24 +46,27 @@ class GatedAttention(nn.Module):
         cos: torch.Tensor,
         sin: torch.Tensor,
         cache: CacheView,
+        ops: RequestOps | None = None,
     ) -> torch.Tensor:
         """x [total_tokens, hidden]：batch 裡所有 sequence 攤平；segments[i] 是第 i 條在 x 裡的範圍。
 
-        投影一次算完全部 token；attention 逐條 sequence 做（每條讀自己的 KV）。
+        預設投影一次算完全部 token；attention 逐條 sequence 做（每條讀自己的 KV）。
         """
         K = self.K
+        linear = F.linear if ops is None else ops.linear
+        norm = K.rms_norm if ops is None else ops.rms_norm
         T = x.shape[0]
         q, gate = torch.chunk(
-            F.linear(x, self.q_proj.weight).view(T, self.num_heads, self.head_dim * 2), 2, dim=-1
+            linear(x, self.q_proj.weight).view(T, self.num_heads, self.head_dim * 2), 2, dim=-1
         )
         gate = gate.reshape(T, -1)
-        q = K.rms_norm(q, self.q_norm.weight, self.eps)
-        k = K.rms_norm(
-            F.linear(x, self.k_proj.weight).view(T, self.num_kv_heads, self.head_dim),
+        q = norm(q, self.q_norm.weight, self.eps)
+        k = norm(
+            linear(x, self.k_proj.weight).view(T, self.num_kv_heads, self.head_dim),
             self.k_norm.weight,
             self.eps,
         )
-        v = F.linear(x, self.v_proj.weight).view(T, self.num_kv_heads, self.head_dim)
+        v = linear(x, self.v_proj.weight).view(T, self.num_kv_heads, self.head_dim)
         q, k = K.apply_rope(q, k, cos, sin)
 
         outs = []
@@ -71,4 +75,4 @@ class GatedAttention(nn.Module):
             outs.append(K.attention(q[a:b], k_all, v_all, self.scale, cache.starts[i]))
         out = torch.cat(outs) if len(outs) > 1 else outs[0]
         out = out.reshape(T, -1) * torch.sigmoid(gate)
-        return F.linear(out, self.o_proj.weight)
+        return linear(out, self.o_proj.weight)

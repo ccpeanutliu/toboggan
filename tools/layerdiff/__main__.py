@@ -68,6 +68,12 @@ def main(argv: list[str] | None = None) -> int:
         "--no-frontend", action="store_true", help="不檢查 tokenizer 與 chat template"
     )
     parser.add_argument("--out", help="報告路徑")
+    parser.add_argument(
+        "--request-local", action="store_true", help="M4-C 實驗：依請求切分投影和正規化"
+    )
+    parser.add_argument(
+        "--hf-conv", action="store_true", help="M4-C 實驗：sm89 BF16 用 HF 分組卷積"
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -90,7 +96,13 @@ def main(argv: list[str] | None = None) -> int:
         from engine.loader.safetensors import load_qwen3_8
 
         started = time.time()
-        model, load_report = load_qwen3_8(mcfg["path"], DTYPES[args.dtype], args.device)
+        model, load_report = load_qwen3_8(
+            mcfg["path"],
+            DTYPES[args.dtype],
+            args.device,
+            request_local=args.request_local,
+            hf_conv=args.hf_conv,
+        )
         load_seconds = round(time.time() - started, 2)
         tokenizer = thinking = None
         if not args.no_frontend:
@@ -154,6 +166,8 @@ def main(argv: list[str] | None = None) -> int:
         "model_path": str(mcfg["path"]),
         "dtype": args.dtype,
         "device": args.device,
+        "request_local": args.request_local,
+        "hf_conv": args.hf_conv,
         "golden_dir": str(golden_dir),
         "tolerance": {"layer": tol.layer, "position": tol.position, "tie_margin": tol.tie_margin},
         "kernels": model.K.chosen,

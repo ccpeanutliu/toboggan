@@ -11,6 +11,7 @@
 ## Owner 的指示
 
 - **每做完一個部分，在 `docs/devlog/` 留一篇開發日誌**，寫給之後接手的人看。格式見 [docs/devlog/README.md](docs/devlog/README.md)。
+- **每完成一個開發階段，都要在 owner 本機留下可離線操作的互動式 artifact，禁止加入 Git 或 commit。** 依該階段的開發日誌，在 Mac 主工作目錄的 `work/explainer/stages/` 新增獨立 HTML 並更新 `index.html`。即使在 WSL 或其他 worktree 開發，也要回到這個本機導覽補齊。用不熟悉 LLM 或機器學習的軟體工程師能理解的繁體中文，透過簡單操作說明改了什麼、為什麼，以及結果與限制。區分實測與示例，附上來源日誌。交付前驗證互動與連結，用 `git check-ignore` 和 `git ls-files` 確認頁面、素材及原始量測檔均已忽略且未追蹤。開發日誌仍照上一條規定撰寫。
 - 這個專案不走 Trello，照計畫直接實作。
 - **2026-12-09：先用替身模型開始 M1，GPU 上的驗證之後補。** Qwen3.5-0.8B 與 Qwen3.8-27B 是同一個架構（`model_type: qwen3_5`），可以在 Mac 的 CPU 上產生真實權重的 golden。所以 M1 先對它的 golden 開發，不等 GPU 環境的 gap report。27B 的 golden、gap report 與 GPU 上的驗收仍然要補，補上之前 M1 不算完成。設定檔是 `configs/proxy.qwen3_5_0_8b.toml`。
 

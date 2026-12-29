@@ -4,7 +4,7 @@ version = "0.0.0"
 description = "只支援指定模型（Qwen3.8-27B、Qwen4-35B-A3B）的 LLM inference engine"
 requires-python = ">=3.12,<3.13"
 # 依賴全部 pin。升版要單獨一個 PR，並重跑 golden（計畫第 11 節）。
-# 這裡只放能在 macOS arm64 安裝的套件；只支援 Linux + NVIDIA 的套件之後放進 gpu extra。
+# 這裡只放能在 macOS arm64 安裝的套件；只支援 Linux + NVIDIA 的套件放進 gpu extra。
 dependencies = [
     "torch==2.15.0",
     "transformers==5.27.0",
@@ -16,6 +16,9 @@ dependencies = [
     "uvicorn==0.56.0",
     "prometheus-client==0.24.1",
 ]
+
+[project.optional-dependencies]
+gpu = ["triton==3.9.0; sys_platform == 'linux'"]
 
 [dependency-groups]
 dev = [

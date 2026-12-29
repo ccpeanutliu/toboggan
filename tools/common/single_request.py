@@ -36,7 +36,9 @@ def _bounded_int(low: int, high: int) -> Callable[[str], int]:
     return _parse
 
 
-def parse_args(argv: list[str] | None, prog: str | argparse.ArgumentParser) -> argparse.Namespace:
+def parse_args(
+    argv: list[str] | None, prog: str | argparse.ArgumentParser, *, default_repeats: int = 3
+) -> argparse.Namespace:
     """解析並驗證 CLI 參數；遇到無效參數或不可用的 CUDA 時直接以 argparse 錯誤結束。"""
     ap = argparse.ArgumentParser(prog=prog) if isinstance(prog, str) else prog
     ap.add_argument("--model-dir", required=True, help="本機模型目錄路徑")
@@ -46,7 +48,7 @@ def parse_args(argv: list[str] | None, prog: str | argparse.ArgumentParser) -> a
     ap.add_argument("--max-tokens", type=_bounded_int(1, 128), default=4)
     ap.add_argument("--seed", type=_bounded_int(0, 2147483647), default=23)
     ap.add_argument("--warmup", type=_bounded_int(0, 50), default=1)
-    ap.add_argument("--repeats", type=_bounded_int(1, 100), default=3)
+    ap.add_argument("--repeats", type=_bounded_int(1, 100), default=default_repeats)
     args = ap.parse_args(argv)
 
     if not Path(args.model_dir).is_dir():

@@ -89,6 +89,10 @@
 
 ### 會影響 M3 與 M4
 
+- [ ] **GPU 上的短距離卷積。** 預設展開視窗乘加時，chat_code 的層相對誤差最高為 0.013581，超過既有 0.01 門檻。[M4-C](devlog/2026-12-27-m4c-request-local.md) 的分組卷積對照已通過六題抽測。尚需完整題組、正式模型及目標 GPU 的正確性與速度證據，預設維持原狀。
+
+- [ ] **WSL 的 BF16 批次一致性。** RTX 4070 SUPER 的 0.8B BF16 跑到 64 個 token 時，原版與融合版各 14/18 題單筆和混批相同，兩版未通過 M2 這一項。兩版首個分歧的題目與位置相同，從 1 起算為 `raw_code` 第 10、`chat_system` 第 56、`chat_zh` 第 18、`chat_code` 第 55 個 token。這項報告只記錄每題首次分歧，沒有比較兩版的完整序列。 額外的合成案例在第二步出現同分。[M4-B](devlog/2026-12-27-m4b-batch-drift.md) 已定位到批次大小影響的投影與正規化數值差異。[M4-C](devlog/2026-12-27-m4c-request-local.md) 逐請求投影和正規化可達 18/18，該輪混批耗時增加約 89%。[M4-D](devlog/2026-12-27-m4d-decode-graphs.md) 透過 CUDA Graph 重播固定形狀的 GDN 解碼工作，維持 18/18 並降低耗時。[M4-E](devlog/2026-12-27-m4e-dynamic-graphs.md) 已測本機 HTTP 串流和含取消的動態請求，並修正搶占恢復時的分歧。[M4-F](devlog/2026-12-27-m4f-graph-budget.md) 已在 RTX 4070 SUPER 完成五種配置的正確性與流量比較，五組各 18/18。[M4-G](devlog/2026-12-29-m4g-graph-sweep.md) 九種到達間隔與長度組合都維持逐題一致，疏落的短請求沒有觸發重播。[M4-H](devlog/2026-12-29-m4h-graph-startup.md) 已測重啟、按需建圖和相同批次反覆執行的回本點。正式流量要保留哪些圖、是否預先暖身與頻繁搶占時的成本仍待驗證。維持既有 M2 驗收條件。見 [M4-A 重跑方式](devlog/2026-12-27-m4a-rmsnorm.md)。
+
 - [ ] **Runtime 要不要保留 transformers。**（M3：先保留。server 用同一個 frontend，detokenize 用 tokenizers 的 `DecodeStream`；Qwen4 的部分仍未解）M1 的 frontend 直接用 transformers 的 tokenizer 與 `apply_chat_template`，保證 token id 和 golden 相同（HF 的 chat template 還會處理使用者文字裡的控制 token，自己重寫容易出錯）。代價是 serving 的 process 要 import transformers。M3 寫 server 時決定要不要換掉。Qwen4 的 tokenizer 需要 `trust_remote_code`，和計畫第 10 節「serving 不執行 hub 的程式碼」衝突，M5 前要有解法。
 
 - [x] **Bench 用了兩個不在計畫第 9 節的東西**（M3 兩樣都支援了：`/v1/completions` 接受單一的 token id 陣列 prompt 與 `ignore_eos`；vLLM 的實際反應仍以 fixture 為準）：`/v1/completions` 的 token id 陣列 prompt，以及 vLLM 的擴充欄位 `ignore_eos`。本引擎要和 vLLM 用同一組 request 比效能的話，M3 要支援這兩樣，或者 bench 要換做法。vLLM 接不接受這兩樣，fixture 的 `completions_token_ids` 與 `completions_ignore_eos` 會錄到。
