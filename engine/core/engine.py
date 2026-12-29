@@ -37,6 +37,11 @@ class EngineConfig:
 
 class LLMEngine:
     def __init__(self, model, config: EngineConfig):
+        alignment = getattr(model, "prefill_alignment", 1)
+        if config.scheduler.chunked_prefill and config.scheduler.max_num_batched_tokens % alignment:
+            raise ValueError(
+                f"chunked prefill requires max_num_batched_tokens divisible by {alignment}"
+            )
         self.model = model
         self.config = config
         self.cache = PagedCacheManager(
@@ -122,7 +127,17 @@ class LLMEngine:
             return []
         self.num_steps += 1
         try:
-            if (
+            if batch.is_prefill and self.scheduler.config.chunked_prefill:
+                # A preempted sequence is restored in its original order. Decode
+                # previously generated tokens without sampling or dispatching them.
+                seq = batch.seqs[0]
+                part = (
+                    replace(batch, is_prefill=False)
+                    if seq.num_computed >= len(seq.prompt_ids)
+                    else batch
+                )
+                hidden = self.model.forward(part, self.cache.view(part))
+            elif (
                 batch.is_prefill
                 and getattr(self.model, "request_local", False)
                 and any(seq.output_ids for seq in batch.seqs)
@@ -130,6 +145,8 @@ class LLMEngine:
                 hidden = self._restore_prefixes(batch)
             else:
                 hidden = self.model.forward(batch, self.cache.view(batch))
+            if batch.partial_prefill:
+                return self.scheduler.commit(batch, [[]])
             logits = self.model.logits(hidden).float()
             tokens = self.sampler(logits, batch.seqs)
         except BaseException as exc:

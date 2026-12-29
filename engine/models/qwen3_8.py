@@ -21,6 +21,7 @@ from torch import nn
 from engine.cache.spec import CacheSpec, StateShape
 from engine.cache.view import CacheView
 from engine.core.sequence import Batch
+from engine.kernels.reference.gdn import CHUNK_SIZE
 from engine.kernels.reference.rope import inv_freq as rope_inv_freq
 from engine.kernels.registry import Kernels
 from engine.models.config import Qwen3_8Config
@@ -116,6 +117,12 @@ class Qwen3_8ForCausalLM(nn.Module):
     @property
     def device(self) -> torch.device:
         return self.embed_tokens.weight.device
+
+    @property
+    def prefill_alignment(self) -> int:
+        # Preserve reference GDN chunk boundaries in low precision. Splitting
+        # even 7 BF16 tokens into 4 + 3 changed a greedy output on sm89.
+        return CHUNK_SIZE if self.dtype in (torch.float16, torch.bfloat16) else 1
 
     @property
     def cache_spec(self) -> CacheSpec:

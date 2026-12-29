@@ -40,14 +40,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--speculative-config", "-sc", default=None)
     # 跑起來必需的 vLLM 同名 flag
     p.add_argument("--dtype", default="auto", choices=("auto", "bfloat16", "float32", "float16"))
+    p.add_argument("--enable-chunked-prefill", action=argparse.BooleanOptionalAction, default=False)
     p.add_argument("--max-num-seqs", type=int, default=32)
     p.add_argument(
         "--max-num-batched-tokens",
         type=int,
         default=8192,
         help=(
-            "prefill 併批的軟性 token 預算（尚未有 chunked prefill，不是記憶體上限）；"
-            "單條 prompt 或 recompute 超過時仍會單獨成批執行"
+            "prefill 併批預算，啟用分段時限制每步讀入的 token 數。"
+            "未啟用時，單條超長輸入仍會單獨成批執行"
         ),
     )
     p.add_argument("--block-size", type=int, default=16)
@@ -236,6 +237,7 @@ def main(argv: list[str] | None = None) -> None:
             block_size=args.block_size,
             scheduler=SchedulerConfig(
                 max_num_seqs=args.max_num_seqs,
+                chunked_prefill=args.enable_chunked_prefill,
                 max_num_batched_tokens=args.max_num_batched_tokens,
                 max_model_len=max_model_len,
             ),
