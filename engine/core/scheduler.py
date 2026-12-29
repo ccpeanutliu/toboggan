@@ -11,8 +11,8 @@
 - 建構時確認 max_model_len 個位置放得進整個 KV pool；add 時確認 prompt 比 max_model_len 短
   （output 到 max_model_len 就以 "length" 結束）。所以任何一條 sequence 單獨都跑得完，搶占一定能讓
   剩下的 sequence 繼續前進。
-- 沒有 chunked prefill（M4）。max_num_batched_tokens 是 prefill 併批的軟性 token 預算（不是硬性拒絕
-  或記憶體上限）：單條 prompt 或搶占後 recompute 超過時仍允許單獨成一個 batch，但不再併入其他 sequence。
+- 預設可單獨處理超過預算的長輸入。選用 chunked_prefill 時，整條預留 KV、每步只讀取一段，
+  並讓既有 decode 穿插執行。搶占後先依原分段恢復 prompt，再逐步恢復已產生的輸出。
 
 只看 CacheSpec 換算出來的數字（block 與 slot），不知道模型架構。
 """
@@ -29,10 +29,11 @@ from engine.core.sequence import Batch, Sequence
 @dataclass(frozen=True)
 class SchedulerConfig:
     max_num_seqs: int = 32  # 同時在 running 的 sequence 上限
-    # prefill 併批的軟性 token 預算（尚未有 chunked prefill，不是記憶體上限）；
-    # 單條 prompt 或 recompute 超過時仍允許單獨成批，不會硬拒也不再併入其他 sequence
+    # 開啟分段時是每次 prefill 的上限，否則只是併批預算。
     max_num_batched_tokens: int = 8192
     max_model_len: int = 4096  # prompt 加 output 的位置上限
+
+    chunked_prefill: bool = False
 
     def __post_init__(self) -> None:
         if min(self.max_num_seqs, self.max_num_batched_tokens, self.max_model_len) < 1:
@@ -59,6 +60,7 @@ class Scheduler:
         self.waiting: deque[Sequence] = deque()
         self.running: list[Sequence] = []
         self.num_preemptions = 0
+        self._partial: Sequence | None = None
         self._prefer_decode = (
             False  # 剛在已有 running sequence 時先跑過一次 prefill，下一步讓 decode 先跑
         )
@@ -120,6 +122,15 @@ class Scheduler:
                 raise ValueError(
                     f"sequence {seq.seq_id} 已經不在這個 batch 的位置（重複 commit？）"
                 )
+        if batch.partial_prefill:
+            seq = batch.seqs[0]
+            if not seq.finished:
+                if seq is not self._partial or new_tokens != [[]]:
+                    raise ValueError("intermediate prefill cannot emit tokens")
+                seq.num_computed += batch.num_tokens
+            return []
+        if self._partial is not None and self._partial in batch.seqs:
+            self._partial = None
         finished = []
         for seq, tokens in zip(batch.seqs, new_tokens, strict=True):
             if seq.finished:
@@ -161,6 +172,8 @@ class Scheduler:
         return None
 
     def _finish(self, seq: Sequence, reason: str) -> None:
+        if self._partial is seq:
+            self._partial = None
         self.cache.free(seq)
         if seq in self.running:
             self.running.remove(seq)
@@ -173,7 +186,22 @@ class Scheduler:
         """running 的 seq 下一次 decode（寫位置 num_tokens - 1）還要幾個 block。"""
         return max(0, self.cache.blocks_for(seq.num_tokens) - len(seq.kv_blocks))
 
+    def _chunk(self, seq: Sequence) -> Batch:
+        # Use the same cursor and KV/state slot as normal prefill. Rebuilding
+        # existing output tokens must preserve their original decode boundaries.
+        start = seq.num_computed
+        if start < len(seq.prompt_ids):
+            end = min(start + self.config.max_num_batched_tokens, len(seq.prompt_ids))
+            ids = seq.prompt_ids[start:end]
+        else:
+            ids = [seq.output_ids[start - len(seq.prompt_ids)]]
+        batch = Batch.single(ids, start, is_prefill=True, device=self.device)
+        batch.seqs = [seq]
+        return batch
+
     def _schedule_prefill(self) -> Batch | None:
+        if self._partial is not None:
+            return self._chunk(self._partial)
         cfg = self.config
         cache = self.cache
         # 新的 sequence 進來後，下一次 decode 不能因為它而需要搶占：
@@ -184,8 +212,8 @@ class Scheduler:
         while self.waiting and len(self.running) + len(picked) < cfg.max_num_seqs:
             seq = self.waiting[0]
             n = seq.num_uncomputed
-            # 軟性併批預算：單條（prompt 或 recompute）超過時仍允許單獨成批，但不再併入第二條
-            if picked and tokens + n > cfg.max_num_batched_tokens:
+            split = cfg.chunked_prefill and (n > cfg.max_num_batched_tokens or bool(seq.output_ids))
+            if picked and (split or tokens + n > cfg.max_num_batched_tokens):
                 break
             need = cache.blocks_for(seq.num_tokens + 1) - len(seq.kv_blocks)
             if cache.num_free_slots == 0 or need > budget:
@@ -193,6 +221,11 @@ class Scheduler:
             cache.allocate(seq, n)
             budget -= need
             self.waiting.popleft()
+            if split:
+                seq.status = "running"
+                self.running.append(seq)
+                self._partial = seq
+                return self._chunk(seq)
             picked.append(seq)
             tokens += n
         if not picked:
@@ -206,6 +239,9 @@ class Scheduler:
         i = 0
         while i < len(self.running):
             seq = self.running[i]
+            if seq is self._partial:
+                i += 1
+                continue
             while not self.cache.can_admit(seq, 1):
                 victim = self.running[-1]
                 self._preempt(victim)
@@ -214,11 +250,14 @@ class Scheduler:
             else:
                 self.cache.allocate(seq, 1)
                 i += 1
-        if not self.running:
+        ready = [s for s in self.running if s is not self._partial]
+        if not ready:
             return None
-        return Batch.from_seqs(list(self.running), is_prefill=False, device=self.device)
+        return Batch.from_seqs(ready, is_prefill=False, device=self.device)
 
     def _preempt(self, seq: Sequence) -> None:
+        if self._partial is seq:
+            self._partial = None
         self.cache.free(seq)
         self.running.remove(seq)
         seq.num_computed = 0

@@ -120,6 +120,15 @@ class Batch:
     seqs: list[Sequence] = field(default_factory=list)  # Scheduler 組的 batch 才有；model 不看
 
     @property
+    def partial_prefill(self) -> bool:
+        """Only an oversized prompt or a preempted request is split, one at a time."""
+        return (
+            self.is_prefill
+            and len(self.seqs) == 1
+            and self.num_tokens < self.seqs[0].num_uncomputed
+        )
+
+    @property
     def num_seqs(self) -> int:
         return self.cu_seqlens.numel() - 1
 
