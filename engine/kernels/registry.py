@@ -20,6 +20,7 @@ import torch
 
 REFERENCE = "reference"
 TRITON_RMS_NORM = "triton_rms_norm"  # M4 實驗，必須明確指定 prefer 才啟用
+FAST_PREFILL = "fast_prefill"
 HF_CONV = "hf_conv"  # M4-C 選用，沿用 HF 的 grouped conv1d
 DEFAULT_PREFER = ("vendor", "triton", REFERENCE)
 
@@ -88,6 +89,9 @@ def resolve(arch: str, prefer: Iterable[str] = DEFAULT_PREFER) -> Kernels:
             prefer = tuple(name for name in prefer if name != TRITON_RMS_NORM)
         else:
             from engine.kernels import triton_norm  # noqa: F401
+
+    if FAST_PREFILL in prefer and arch == "sm89":
+        from engine.kernels import prefill  # noqa: F401
 
     table: dict[str, tuple[str, Callable]] = {}
     for op, impls in sorted(_REGISTRY.items()):

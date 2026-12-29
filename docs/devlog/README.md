@@ -16,6 +16,8 @@
 
 ## 清單
 
+- [2026-12-29：M4-J 把分段注意力、GDN 與解碼圖接到服務](2026-12-29-m4j-serving-kernels.md)
+
 - [2026-12-29：M4-I 切分長輸入與搶占恢復](2026-12-29-m4i-chunked-prefill.md)
 
 - [2026-12-29：M4-H CUDA Graph 冷啟動與實測回本點](2026-12-29-m4h-graph-startup.md)

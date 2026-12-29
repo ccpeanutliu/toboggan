@@ -86,6 +86,8 @@ def gdn_chunk(
     initial_state: torch.Tensor | None,
     use_qk_l2norm: bool = True,
     chunk_size: int = CHUNK_SIZE,
+    *,
+    combined_solve: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Chunk 版的 gated delta rule（prefill）。
 
@@ -128,10 +130,18 @@ def gdn_chunk(
     ut_system = (k_beta @ k.transpose(-1, -2)) * pairwise
     intra = (q @ k.transpose(-1, -2)) * pairwise
     decayed_k_beta = k_beta * cum_decay.exp().unsqueeze(-1)
-    new_values = torch.linalg.solve_triangular(ut_system, v_beta, upper=False, unitriangular=True)
-    k_cumdecay = torch.linalg.solve_triangular(
-        ut_system, decayed_k_beta, upper=False, unitriangular=True
-    )
+    if combined_solve:
+        # Both RHS blocks have the same unit triangular coefficient matrix.
+        rhs = torch.cat((v_beta, decayed_k_beta), dim=-1)
+        solved = torch.linalg.solve_triangular(ut_system, rhs, upper=False, unitriangular=True)
+        new_values, k_cumdecay = solved.split((v_head_dim, k_head_dim), dim=-1)
+    else:
+        new_values = torch.linalg.solve_triangular(
+            ut_system, v_beta, upper=False, unitriangular=True
+        )
+        k_cumdecay = torch.linalg.solve_triangular(
+            ut_system, decayed_k_beta, upper=False, unitriangular=True
+        )
 
     if initial_state is None:
         state = torch.zeros(

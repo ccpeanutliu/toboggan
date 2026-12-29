@@ -13,6 +13,8 @@ from engine.core.engine import LLMEngine
 from engine.core.greedy import greedy
 from engine.core.sequence import SamplingParams
 from engine.models.decode_graphs import DecodeGraphs
+from engine.server.__main__ import load_serving_model
+from tools.common.config import load_config, model_config
 from tools.graph_budget import load_case
 
 
@@ -64,6 +66,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default="configs/proxy.qwen3_5_0_8b.toml")
     ap.add_argument("--gate", type=Path, help="same model and device, from tools.graph_startup")
+    ap.add_argument("--profile", choices=("graphs", "accelerated"), default="graphs")
     ap.add_argument("--size", type=int, default=128)
     args = ap.parse_args()
     _, prompts, base = load_case(args.config, "cuda")
@@ -85,7 +88,12 @@ def main():
         or max(map(len, prompts.values())) <= args.size
     ):
         raise ValueError("need 64-token references and a prompt exceeding the chunk size")
-    model.decode_graphs = DecodeGraphs((2, 8), shared_state=True)
+    if args.profile == "accelerated":
+        del model
+        path = model_config(load_config(args.config), "qwen3_5_0_8b")["path"]
+        model, _ = load_serving_model(path, torch.bfloat16, "cuda", args.profile)
+    else:
+        model.decode_graphs = DecodeGraphs((2, 8), shared_state=True)
     configs = {
         flag: replace(
             config,

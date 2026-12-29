@@ -11,7 +11,7 @@
 | M2 Engine loop 與雙 cache | 進行中（Mac 上的驗收已通過） | CPU 驗證通過，WSL 的 0.8B BF16 預設混批 14/18，選用逐請求計算及解碼重播後 18/18，見 [M4-D](devlog/2026-12-27-m4d-decode-graphs.md) |
 | M3 OpenAI-compatible server | 進行中（Mac 上的實作與測試完成） | 驗收的兩項（fixture 比對、gateway 整合測試）要等 GPU 環境的 fixture 與 owner 的回答 |
 | M3.5 驗收可信度與架構修正 | 本機開發與回歸已完成 | [A～E 收尾核對](#m35-本機開發收尾) 與 [E2l 實測](devlog/2026-12-26-m35e2l.md) |
-| M4 效能 | 進行中，預設路徑維持原狀 | [M4-A 融合 RMSNorm 實測](devlog/2026-12-27-m4a-rmsnorm.md)、[M4-B 混批診斷](devlog/2026-12-27-m4b-batch-drift.md)、[M4-C 正確性與成本](devlog/2026-12-27-m4c-request-local.md)、[M4-D 解碼重播](devlog/2026-12-27-m4d-decode-graphs.md)、[M4-E 動態流量](devlog/2026-12-27-m4e-dynamic-graphs.md)、[M4-F 共用暫存](devlog/2026-12-27-m4f-graph-budget.md)、[M4-G 流量與長度](devlog/2026-12-29-m4g-graph-sweep.md)、[M4-H 冷啟動](devlog/2026-12-29-m4h-graph-startup.md)、[M4-I](devlog/2026-12-29-m4i-chunked-prefill.md) |
+| M4 效能 | 進行中，預設路徑維持原狀 | [M4-A 融合 RMSNorm 實測](devlog/2026-12-27-m4a-rmsnorm.md)、[M4-B 混批診斷](devlog/2026-12-27-m4b-batch-drift.md)、[M4-C 正確性與成本](devlog/2026-12-27-m4c-request-local.md)、[M4-D 解碼重播](devlog/2026-12-27-m4d-decode-graphs.md)、[M4-E 動態流量](devlog/2026-12-27-m4e-dynamic-graphs.md)、[M4-F 共用暫存](devlog/2026-12-27-m4f-graph-budget.md)、[M4-G 流量與長度](devlog/2026-12-29-m4g-graph-sweep.md)、[M4-H 冷啟動](devlog/2026-12-29-m4h-graph-startup.md)、[M4-I](devlog/2026-12-29-m4i-chunked-prefill.md)、[M4-J](devlog/2026-12-29-m4j-serving-kernels.md) |
 | M5 DeepSeek-V4.1-Flash-1214 | 未開始 | 先驗純文字路徑、量化與記憶體需求，待更新 M0 清單 |
 | M6 Prefix caching 與 MTP | 未開始 | |
 | M7 Prod hardening | 未開始 | |
@@ -92,6 +92,8 @@
 [M4-H](devlog/2026-12-29-m4h-graph-startup.md) 在同一台 4070 SUPER 以 0.8B BF16 複驗，兩種策略各 18/18，計時共 1,218 筆 HTTP 請求全部相符。新程序首次建兩種圖合計中位數 624 ms，首批 18 筆各輸出 4 個 token，含程序啟動從 8.484 秒降至 7.361 秒。模型就緒時每批 2 或 8 筆、各輸出 4 或 12 個 token 的累計中位數均在首批領先。每筆僅 2 個 token 時，延長複測的 2 筆組在第 6～30 筆回本，8 筆組在第 16～24 筆回本。單筆不建圖。
 
 [M4-I](devlog/2026-12-29-m4i-chunked-prefill.md) 新增選用的分段讀入。0.8B BF16 在 sm89 上以 64、128 分段均通過 18/18。128 組中，既有請求等下一步的中位數從 157.4 降至 119.9 ms。低精度必須對齊 64 個 token，預設關閉。
+
+[M4-J](devlog/2026-12-29-m4j-serving-kernels.md) 新增 sm89 BF16 的選用服務設定。128 個新 token 搭配 512 個快取 token，注意力單項中位數從 221.7 降到 96.2 μs。加速組逐層 6/6、混批 18/18、HTTP 4/4。
 
 ### M4-H 後的工作盤點
 
