@@ -74,7 +74,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--hf-conv", action="store_true", help="M4-C 實驗：sm89 BF16 用 HF 分組卷積"
     )
+    parser.add_argument("--profile", choices=("local", "graphs", "accelerated"))
     args = parser.parse_args(argv)
+    if args.profile and (args.request_local or args.hf_conv):
+        parser.error("--profile already includes --request-local and --hf-conv")
 
     try:
         from tools.golden.prompts import PROMPTS
@@ -96,13 +99,20 @@ def main(argv: list[str] | None = None) -> int:
         from engine.loader.safetensors import load_qwen3_8
 
         started = time.time()
-        model, load_report = load_qwen3_8(
-            mcfg["path"],
-            DTYPES[args.dtype],
-            args.device,
-            request_local=args.request_local,
-            hf_conv=args.hf_conv,
-        )
+        if args.profile:
+            from engine.server.__main__ import load_serving_model
+
+            model, load_report = load_serving_model(
+                mcfg["path"], DTYPES[args.dtype], args.device, args.profile
+            )
+        else:
+            model, load_report = load_qwen3_8(
+                mcfg["path"],
+                DTYPES[args.dtype],
+                args.device,
+                request_local=args.request_local,
+                hf_conv=args.hf_conv,
+            )
         load_seconds = round(time.time() - started, 2)
         tokenizer = thinking = None
         if not args.no_frontend:
@@ -166,8 +176,9 @@ def main(argv: list[str] | None = None) -> int:
         "model_path": str(mcfg["path"]),
         "dtype": args.dtype,
         "device": args.device,
-        "request_local": args.request_local,
-        "hf_conv": args.hf_conv,
+        "profile": args.profile,
+        "request_local": args.request_local or bool(args.profile),
+        "hf_conv": args.hf_conv or bool(args.profile),
         "golden_dir": str(golden_dir),
         "tolerance": {"layer": tol.layer, "position": tol.position, "tie_margin": tol.tie_margin},
         "kernels": model.K.chosen,

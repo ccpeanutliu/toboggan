@@ -9,26 +9,19 @@ from engine.core.engine import EngineConfig, LLMEngine
 from engine.core.greedy import greedy
 from engine.core.scheduler import SchedulerConfig
 from engine.core.sequence import SamplingParams
-from engine.loader.safetensors import load_qwen3_8
+from engine.server.__main__ import load_serving_model
 from tools.common.config import load_config, model_config
 
 
 @pytest.mark.gpu
-def test_chunked_restore_on_sm89():
+@pytest.mark.parametrize("profile", ["graphs", "accelerated"])
+def test_chunked_restore_on_sm89(profile):
     if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (8, 9):
         pytest.skip("requires sm89")
     cfg = model_config(load_config("configs/proxy.qwen3_5_0_8b.toml"), "qwen3_5_0_8b")
     if not Path(cfg["path"]).is_dir():
         pytest.skip("requires local Qwen3.5-0.8B")
-    model, _ = load_qwen3_8(
-        cfg["path"],
-        torch.bfloat16,
-        "cuda",
-        request_local=True,
-        hf_conv=True,
-        decode_graphs=(2, 8),
-        share_graph_state=True,
-    )
+    model, _ = load_serving_model(cfg["path"], torch.bfloat16, "cuda", profile)
     with pytest.raises(ValueError, match="divisible by 64"):
         LLMEngine(
             model,

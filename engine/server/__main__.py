@@ -136,6 +136,46 @@ def fingerprint() -> str:
     return f"llm-engine-{commit}"
 
 
+def load_serving_model(path, dtype, device, profile):
+    """Use the offline path unless the operator explicitly opts into the sm89 proxy."""
+    import torch
+
+    from engine.kernels.registry import DEFAULT_PREFER, FAST_PREFILL, TRITON_RMS_NORM, detect_arch
+    from engine.loader.safetensors import load_qwen3_8
+    from engine.models.config import Qwen3_8Config
+
+    if profile == "default":
+        return load_qwen3_8(path, dtype, device)
+    if profile not in ("local", "graphs", "accelerated"):
+        raise ValueError("TOBOGGAN_PROFILE must be default, local, graphs or accelerated")
+    if dtype != torch.bfloat16 or detect_arch(device) != "sm89":
+        raise ValueError("opt-in profiles require sm89 BF16")
+    cfg = Qwen3_8Config.from_dir(Path(path))
+    if (
+        cfg.num_hidden_layers,
+        cfg.hidden_size,
+        cfg.head_dim,
+        cfg.linear_num_value_heads,
+        cfg.linear_key_head_dim,
+        cfg.linear_value_head_dim,
+    ) != (24, 1024, 256, 16, 128, 128):
+        raise ValueError("opt-in profiles require the tested 0.8B model dimensions")
+    sizes = () if profile == "local" else (2, 8)
+    prefer = DEFAULT_PREFER
+    if profile == "accelerated":
+        prefer = (FAST_PREFILL, TRITON_RMS_NORM, *prefer)
+    return load_qwen3_8(
+        path,
+        dtype,
+        device,
+        prefer=prefer,
+        request_local=True,
+        hf_conv=True,
+        decode_graphs=sizes,
+        share_graph_state=bool(sizes),
+    )
+
+
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(sys.argv[1:] if argv is None else argv)
     logging.basicConfig(
@@ -150,7 +190,6 @@ def main(argv: list[str] | None = None) -> None:
     from engine.core.engine import EngineConfig, LLMEngine
     from engine.core.scheduler import SchedulerConfig
     from engine.frontend.tokenizer import Tokenizer
-    from engine.loader.safetensors import load_qwen3_8
     from engine.server.app import Server, ServerConfig, build_app
     from engine.server.async_engine import AsyncEngine
     from engine.server.protocol import load_generation_defaults
@@ -164,7 +203,9 @@ def main(argv: list[str] | None = None) -> None:
         "float16": torch.float16,
     }[args.dtype]
     log.info("載入 %s（%s、%s）", model_dir, device, dtype)
-    model, _report = load_qwen3_8(model_dir, dtype, device)
+    profile = os.environ.get("TOBOGGAN_PROFILE", "default")
+    model, _report = load_serving_model(model_dir, dtype, device, profile)
+    log.info("profile=%s kernels=%s", profile, model.K.chosen)
     tok = Tokenizer(model_dir)
 
     spec = model.cache_spec
@@ -184,6 +225,10 @@ def main(argv: list[str] | None = None) -> None:
             )
         budget = requested - ours
         budget -= args.max_num_seqs * spec.state_bytes_per_seq + CUDA_RESERVE_BYTES
+        if model.decode_graphs is not None:
+            # M4-F: 31.29 MiB of resident allocations, rounded up. Retain
+            # CUDA_RESERVE_BYTES for activations and allocator overhead.
+            budget -= 32 << 20
         num_blocks = int(budget // block_bytes)
     else:
         num_blocks = int(CPU_KV_BYTES // block_bytes)
