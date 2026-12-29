@@ -221,3 +221,17 @@ def test_registry_rules(monkeypatch):
     assert registry.resolve("sm90", prefer=("reference",)).op() == "reference"
     with pytest.raises(registry.KernelError, match="重複"):
         registry.register("op")(ref)
+
+
+def test_rms_norm_acceleration_is_opt_in(monkeypatch):
+    def unexpected(_):
+        pytest.fail("不應在預設路徑或未支援的硬體檢查 Triton")
+
+    prefer = (registry.TRITON_RMS_NORM, "reference")
+    monkeypatch.setattr(registry, "find_spec", unexpected)
+    for arch in ("cpu", "mps", "sm80", "sm89", "sm90"):
+        assert registry.resolve(arch).rms_norm is norm.rms_norm
+        if arch != "sm89":
+            assert registry.resolve(arch, prefer).rms_norm is norm.rms_norm
+    monkeypatch.setattr(registry, "find_spec", lambda _: None)
+    assert registry.resolve("sm89", prefer).rms_norm is norm.rms_norm

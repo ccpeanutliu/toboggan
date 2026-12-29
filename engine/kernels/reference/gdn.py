@@ -21,7 +21,7 @@ from __future__ import annotations
 import torch
 import torch.nn.functional as F
 
-from engine.kernels.registry import register
+from engine.kernels.registry import HF_CONV, register
 
 CHUNK_SIZE = 64
 
@@ -50,6 +50,20 @@ def causal_conv1d(
     out = F.silu(out)
     new_state = seq[:, -(k - 1) :].to(state.dtype)
     return out.t().to(x.dtype), new_state
+
+
+@register("causal_conv1d", impl=HF_CONV, arch={"sm89"})
+def hf_conv1d(
+    x: torch.Tensor, weight: torch.Tensor, state: torch.Tensor
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """transformers 5.27.0 Qwen3.5 causal_conv1d_update，沿用本引擎 K-1 格歷史。
+
+    與上面的 unfold 版相同，呼叫端負責寫回狀態。用顯式歷史補足左側，
+    讓 prefill 和 decode 都走分組卷積，避免 GPU 上手動加總的捨入差異。
+    """
+    seq = torch.cat((state, x.t()), dim=-1).to(weight.dtype)
+    y = F.conv1d(seq.unsqueeze(0), weight.unsqueeze(1), groups=weight.shape[0])
+    return F.silu(y[0]).t().to(x.dtype), seq[:, x.size(0) :].to(state.dtype)
 
 
 def _expand_kv_heads(q: torch.Tensor, k: torch.Tensor, num_v_heads: int):

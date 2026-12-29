@@ -17,6 +17,7 @@ from engine.cache.view import CacheView
 from engine.kernels.registry import Kernels
 from engine.models.config import Qwen3_8Config
 from engine.models.layers.common import Weight
+from engine.models.layers.request_ops import RequestOps
 
 
 class GatedDeltaNet(nn.Module):
@@ -43,18 +44,25 @@ class GatedDeltaNet(nn.Module):
         self.out_proj = Weight(h, self.value_dim)
 
     def forward(
-        self, x: torch.Tensor, segments: list[tuple[int, int]], cache: CacheView, is_prefill: bool
+        self,
+        x: torch.Tensor,
+        segments: list[tuple[int, int]],
+        cache: CacheView,
+        is_prefill: bool,
+        ops: RequestOps | None = None,
     ) -> torch.Tensor:
         """x [total_tokens, hidden]：batch 裡所有 sequence 攤平。就地更新每條 sequence 的 state。
 
-        投影與 gated norm 一次算完全部 token；conv 與 delta rule 逐條 sequence 做（每條有自己的 state）。
+        預設投影與 gated norm 一次算完全部 token；conv 與 delta rule 逐條 sequence 做（每條有自己的 state）。
         """
         K = self.K
+        linear = F.linear if ops is None else ops.linear
+        gated_norm = K.rms_norm_gated if ops is None else ops.rms_norm_gated
         T = x.shape[0]
-        mixed_qkv = F.linear(x, self.in_proj_qkv.weight)
-        z = F.linear(x, self.in_proj_z.weight).reshape(T, self.num_v_heads, self.head_v_dim)
-        b = F.linear(x, self.in_proj_b.weight)
-        a = F.linear(x, self.in_proj_a.weight)
+        mixed_qkv = linear(x, self.in_proj_qkv.weight)
+        z = linear(x, self.in_proj_z.weight).reshape(T, self.num_v_heads, self.head_v_dim)
+        b = linear(x, self.in_proj_b.weight)
+        a = linear(x, self.in_proj_a.weight)
         beta = b.sigmoid()
         # A_log、a 轉 fp32 再算（HF 的註解：fp16 下不轉的話 A 可能變成 -inf）
         g = -self.A_log.float().exp() * F.softplus(a.float() + self.dt_bias)
@@ -76,10 +84,10 @@ class GatedDeltaNet(nn.Module):
             outs.append(out)
         out = torch.cat(outs) if len(outs) > 1 else outs[0]
 
-        out = K.rms_norm_gated(
+        out = gated_norm(
             out.reshape(-1, self.head_v_dim),
             z.reshape(-1, self.head_v_dim),
             self.norm.weight,
             self.eps,
         )
-        return F.linear(out.reshape(T, -1), self.out_proj.weight)
+        return linear(out.reshape(T, -1), self.out_proj.weight)

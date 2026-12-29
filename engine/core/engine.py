@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from time import monotonic
 
 import torch
@@ -14,7 +14,7 @@ import torch
 from engine.cache.manager import PagedCacheManager
 from engine.core.sampler import Sampler
 from engine.core.scheduler import Scheduler, SchedulerConfig
-from engine.core.sequence import SamplingParams, Sequence
+from engine.core.sequence import Batch, SamplingParams, Sequence
 
 log = logging.getLogger(__name__)
 
@@ -87,6 +87,26 @@ class LLMEngine:
     def has_unfinished(self) -> bool:
         return self.scheduler.has_unfinished()
 
+    def _restore_prefixes(self, batch: Batch) -> torch.Tensor:
+        """M4-E 逐請求模式搶占後，依原本的 prefill 和逐步 decode 邊界重建快取。
+
+        將 prompt 和既有輸出合在一次 prefill 會改變 BF16 的結果。暫用相同
+        block 和 slot，只推進副本的計算位置，不重抽樣或重送已經產生的 token。
+        同批可能還有新請求。依原順序各留最後一列，再由 step 一起取樣。
+        """
+        rows = []
+        for seq in batch.seqs:
+            cursor = replace(seq, output_ids=[])
+            part = Batch.from_seqs([cursor], is_prefill=True, device=self.model.device)
+            hidden = self.model.forward(part, self.cache.view(part))
+            for token in seq.output_ids:
+                cursor.num_computed = cursor.num_tokens
+                cursor.output_ids.append(token)
+                part = Batch.from_seqs([cursor], is_prefill=False, device=self.model.device)
+                hidden = self.model.forward(part, self.cache.view(part))
+            rows.append(hidden)
+        return torch.cat(rows, dim=0)
+
     @torch.inference_mode()
     def step(self) -> list[Sequence]:
         """跑一步，回傳這一步結束的 sequence。
@@ -102,7 +122,14 @@ class LLMEngine:
             return []
         self.num_steps += 1
         try:
-            hidden = self.model.forward(batch, self.cache.view(batch))
+            if (
+                batch.is_prefill
+                and getattr(self.model, "request_local", False)
+                and any(seq.output_ids for seq in batch.seqs)
+            ):
+                hidden = self._restore_prefixes(batch)
+            else:
+                hidden = self.model.forward(batch, self.cache.view(batch))
             logits = self.model.logits(hidden).float()
             tokens = self.sampler(logits, batch.seqs)
         except BaseException as exc:

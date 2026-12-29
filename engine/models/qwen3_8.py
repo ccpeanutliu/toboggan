@@ -27,6 +27,7 @@ from engine.models.config import Qwen3_8Config
 from engine.models.layers.attention import GatedAttention
 from engine.models.layers.common import Weight
 from engine.models.layers.gdn import GatedDeltaNet
+from engine.models.layers.request_ops import RequestOps
 
 
 class Embedding(Weight):
@@ -40,8 +41,9 @@ class RMSNorm(Weight):
         self.eps = eps
         self.K = K
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.K.rms_norm(x, self.weight, self.eps)
+    def forward(self, x: torch.Tensor, ops: RequestOps | None = None) -> torch.Tensor:
+        norm = self.K.rms_norm if ops is None else ops.rms_norm
+        return norm(x, self.weight, self.eps)
 
 
 class MLP(nn.Module):
@@ -52,11 +54,10 @@ class MLP(nn.Module):
         self.up_proj = Weight(cfg.intermediate_size, cfg.hidden_size)
         self.down_proj = Weight(cfg.hidden_size, cfg.intermediate_size)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        h = self.K.silu_and_mul(
-            F.linear(x, self.gate_proj.weight), F.linear(x, self.up_proj.weight)
-        )
-        return F.linear(h, self.down_proj.weight)
+    def forward(self, x: torch.Tensor, ops: RequestOps | None = None) -> torch.Tensor:
+        linear = F.linear if ops is None else ops.linear
+        h = self.K.silu_and_mul(linear(x, self.gate_proj.weight), linear(x, self.up_proj.weight))
+        return linear(h, self.down_proj.weight)
 
 
 class DecoderLayer(nn.Module):
@@ -80,22 +81,25 @@ class DecoderLayer(nn.Module):
         sin: torch.Tensor,
         cache: CacheView,
         is_prefill: bool,
+        ops: RequestOps | None = None,
     ) -> torch.Tensor:
         residual = x
-        h = self.input_layernorm(x)
+        h = self.input_layernorm(x, ops)
         if self.is_linear:
-            h = self.linear_attn(h, segments, cache, is_prefill)
+            h = self.linear_attn(h, segments, cache, is_prefill, ops)
         else:
-            h = self.self_attn(h, segments, cos, sin, cache)
+            h = self.self_attn(h, segments, cos, sin, cache, ops)
         x = residual + h
         residual = x
-        return residual + self.mlp(self.post_attention_layernorm(x))
+        return residual + self.mlp(self.post_attention_layernorm(x, ops), ops)
 
 
 class Qwen3_8ForCausalLM(nn.Module):
-    def __init__(self, cfg: Qwen3_8Config, K: Kernels):
+    def __init__(self, cfg: Qwen3_8Config, K: Kernels, *, request_local: bool = False):
         super().__init__()
         self.cfg = cfg
+        self.request_local = request_local
+        self.decode_graphs = None
         self.K = K
         self.embed_tokens = Embedding(cfg.vocab_size, cfg.hidden_size)
         self.layers = nn.ModuleList(DecoderLayer(cfg, i, K) for i in range(cfg.num_hidden_layers))
@@ -171,11 +175,18 @@ class Qwen3_8ForCausalLM(nn.Module):
                     f"第 {i} 條 sequence 的 cache 只能放 {cache.capacity(i)} 個位置，"
                     f"這個 batch 要寫到第 {start + n} 個"
                 )
+        ops = None
+        if self.request_local and len(segments) > 1:
+            ops = RequestOps(self.K, tuple(b - a for a, b in segments))
         try:
             x = self.embed_tokens(batch.input_ids)
             cos, sin = self.K.rope_cos_sin(batch.positions, self.inv_freq, x.dtype)
-            for layer in self.layers:
-                x = layer(x, segments, cos, sin, cache, batch.is_prefill)
+            graphs = self.decode_graphs
+            if graphs is not None and not batch.is_prefill and len(segments) in graphs.sizes:
+                x = graphs.run(self.layers, x, segments, cos, sin, cache, ops)
+            else:
+                for layer in self.layers:
+                    x = layer(x, segments, cos, sin, cache, batch.is_prefill, ops)
         except BaseException:
             # 前面幾層的 GDN state 已經就地更新了，重試會把同一段 token 套用兩次
             cache.broken = True
@@ -183,11 +194,15 @@ class Qwen3_8ForCausalLM(nn.Module):
         cache.forward_done([b - a for a, b in segments])
         if not all_positions:
             x = x[[b - 1 for _, b in segments]]
-        return self.norm(x)
+        # 此時每條只留下最後一列。單條 all_positions 不切。
+        last = None if ops is None else RequestOps(self.K, (1,) * len(segments))
+        return self.norm(x, last)
 
     @property
     def lm_head_weight(self) -> torch.Tensor:
         return self.embed_tokens.weight if self.cfg.tie_word_embeddings else self.lm_head.weight
 
     def logits(self, hidden: torch.Tensor) -> torch.Tensor:
+        if self.request_local and hidden.shape[0] > 1:
+            return RequestOps(self.K, (1,) * hidden.shape[0]).linear(hidden, self.lm_head_weight)
         return F.linear(hidden, self.lm_head_weight)

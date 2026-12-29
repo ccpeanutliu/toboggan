@@ -17,7 +17,7 @@ from pathlib import Path
 import torch
 from safetensors import safe_open
 
-from engine.kernels.registry import DEFAULT_PREFER, detect_arch, resolve
+from engine.kernels.registry import DEFAULT_PREFER, HF_CONV, detect_arch, resolve
 from engine.models.config import Qwen3_8Config
 from engine.models.qwen3_8 import Qwen3_8ForCausalLM
 
@@ -69,12 +69,30 @@ def load_qwen3_8(
     dtype: torch.dtype,
     device: torch.device | str = "cpu",
     prefer=DEFAULT_PREFER,
+    *,
+    request_local: bool = False,
+    hf_conv: bool = False,
+    decode_graphs: tuple[int, ...] = (),
+    share_graph_state: bool = False,
 ) -> tuple[Qwen3_8ForCausalLM, LoadReport]:
     path = Path(path)
     cfg = Qwen3_8Config.from_dir(path)
-    K = resolve(detect_arch(device), prefer)
+    arch = detect_arch(device)
+    if hf_conv:
+        if arch != "sm89" or dtype != torch.bfloat16:
+            raise ValueError("hf_conv 只驗證過 sm89 BF16")
+        prefer = (HF_CONV, *prefer)
+    K = resolve(arch, prefer)
     with torch.device("meta"):
-        model = Qwen3_8ForCausalLM(cfg, K)
+        model = Qwen3_8ForCausalLM(cfg, K, request_local=request_local)
+    if share_graph_state and not decode_graphs:
+        raise ValueError("share_graph_state 需要指定 decode_graphs")
+    if decode_graphs:
+        from engine.models.decode_graphs import DecodeGraphs
+
+        if arch != "sm89" or dtype != torch.bfloat16 or not request_local:
+            raise ValueError("decode graphs 需要 sm89 BF16 及 request_local")
+        model.decode_graphs = DecodeGraphs(decode_graphs, shared_state=share_graph_state)
     expected = {name: p.shape for name, p in model.named_parameters()}
 
     files = checkpoint_files(path)
