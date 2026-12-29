@@ -57,3 +57,19 @@ def select(workloads: tuple[Workload, ...], names: list[str] | None) -> tuple[Wo
     if unknown:
         raise ValueError(f"沒有這些 workload：{unknown}，現有：{sorted(by_name)}")
     return tuple(by_name[n] for n in names)
+
+
+# Synthetic shapes for paired endpoint comparisons, independent of the M0 defaults.
+SUITES = {
+    "plan": PLAN_WORKLOADS,
+    "service": (
+        Workload("chatbot", 512, 128, (1, 8)),
+        Workload("rag", 8192, 256, (1, 8)),
+        Workload("batch", 512, 2048, (32, 64)),
+    ),
+    "proxy": (
+        Workload("chatbot", 128, 16, (2,), 4),
+        Workload("rag", 640, 8, (1,), 2),
+        Workload("batch", 64, 8, (8,), 8),
+    ),
+}

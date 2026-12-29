@@ -8,7 +8,7 @@ import sys
 from dataclasses import replace
 
 from tools.bench.client import BenchOptions, run_bench
-from tools.bench.workloads import PLAN_WORKLOADS, Workload, select
+from tools.bench.workloads import PLAN_WORKLOADS, SUITES, Workload, select
 from tools.common.version import read_version
 
 
@@ -30,8 +30,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m tools.bench")
     parser.add_argument("--base-url", required=True)
     parser.add_argument("--model", required=True, help="served model name")
-    parser.add_argument("--workloads", help="逗號分隔的 workload 名稱，預設計畫第 8 節的全部三組")
-    parser.add_argument("--custom", type=_custom, action="append", help="自訂 workload，可重複")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--suite", choices=SUITES, help="固定 token ID 和輸出長度的對照組")
+    group.add_argument("--workloads", help="逗號分隔的 workload 名稱，預設計畫第 8 節的全部三組")
+    group.add_argument("--custom", type=_custom, action="append", help="自訂 workload，可重複")
     parser.add_argument("--out", help="結果 JSON 的路徑，預設印到 stdout")
     parser.add_argument(
         "--meta",
@@ -57,6 +59,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.custom
         else select(PLAN_WORKLOADS, args.workloads.split(",") if args.workloads else None)
     )
+    if args.suite:
+        if args.no_ignore_eos or args.prompt_mode not in (None, "token_ids"):
+            parser.error("--suite requires token_ids and ignore_eos")
+        workloads = SUITES[args.suite]
+        opts = replace(opts, prompt_mode="token_ids")
     meta = dict(item.split("=", 1) for item in args.meta) | {"version": read_version()}
     result = run_bench(args.base_url, args.model, workloads, opts, meta)
     text = json.dumps(result, ensure_ascii=False, indent=1)
@@ -69,7 +76,13 @@ def main(argv: list[str] | None = None) -> int:
     return (
         1
         if not levels
-        or any(level["failed"] or not level["ok"] or level["warmup_errors"] for level in levels)
+        or any(
+            level["failed"]
+            or not level["ok"]
+            or level["warmup_errors"]
+            or (args.suite and not level["lengths_match"])
+            for level in levels
+        )
         else 0
     )
 

@@ -19,9 +19,12 @@ Request 走 /v1/completions、streaming：
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import random
 import time
 from dataclasses import asdict, dataclass
+from itertools import chain
 
 import httpx
 
@@ -294,9 +297,17 @@ async def run_level(
         prompt = factory.make(workload.input_tokens, base_seed + index)
         return build_body(model, prompt, workload.output_tokens, opts)
 
+    def lengths_match(result: RequestResult) -> bool:
+        return (result.prompt_tokens, result.completion_tokens) == (
+            workload.input_tokens,
+            workload.output_tokens,
+        )
+
     warmup_errors = []
+    warmup_lengths_ok = True
     for i in range(opts.warmup):
         probe = await one_request(client, url, body(-1 - i))
+        warmup_lengths_ok &= lengths_match(probe)
         if not probe.ok:
             warmup_errors.append(probe.error or f"HTTP {probe.status}")
 
@@ -316,7 +327,16 @@ async def run_level(
     started = time.perf_counter()
     await asyncio.gather(*(worker() for _ in range(concurrency)))
     wall = time.perf_counter() - started
+    # Recreate the deterministic plan outside the timer. Keep one body at a
+    # time, even for the long-context workload. Arrival order is not fixed.
+    digest = hashlib.sha256()
+    for index in chain(range(-1, -1 - opts.warmup, -1), range(total)):
+        request = body(index)
+        digest.update(json.dumps(request, sort_keys=True, separators=(",", ":")).encode())
+        digest.update(b"\n")
     return {
+        "requests_sha256": digest.hexdigest(),
+        "lengths_match": warmup_lengths_ok and all(map(lengths_match, results)),
         "warmup_errors": warmup_errors,
         "workload": workload.name,
         "input_tokens": workload.input_tokens,

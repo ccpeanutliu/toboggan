@@ -113,7 +113,7 @@
 - [ ] **有 tool parser、但 request 沒帶 tools 時。** 本引擎不解析 tool 標記，標記留在 content。code review 指出 vLLM 可能仍會解析並拿掉標記（沒帶 tools 時 tool_choice 被補成 `"none"`，`_check_skip_tool_parsing` 只在有 tools 時才 suppress），但 serving 層是否真的走 parser 沒有查完。M0 的 fixture 沒有錄這個情況，要在 GPU 環境另外對 vLLM 實測。
 - [ ] **`chat_template_kwargs` 裡 HF `apply_chat_template` 自己的參數**（`tokenize`、`return_tensors`、`truncation`、`max_length`、`tools`、`add_generation_prompt` 等）本引擎直接拿掉，`chat_template` 回 400（vLLM 沒開 `--trust-request-chat-template` 時也拒絕，`online_renderer.py:773-791`）。vLLM 的 `resolve_chat_template_kwargs` 實際留哪些、丟哪些不在下載的原始碼裡，沒有逐一確認。
 - [ ] **CLI 預設值和 vLLM 不同的地方。** `--max-num-queued-reqs` 預設 512（vLLM 是不限，所以 vLLM 高負載時排隊、本引擎回 503；計畫要求 503，所以保留上限）。`--max-num-seqs` 預設 32（vLLM 依硬體決定，H100 上大很多；M4 調）。`--host` 沒給時聽 `0.0.0.0`，只有 IPv4（vLLM 用 dual-stack）。照抄 vLLM 部署指令時要注意這三個。
-- [ ] **chat template、tokenize 與 detokenize 在 event loop 的 thread 上同步執行。** 長 prompt 會讓同時在跑的串流卡一下（vLLM 放到 thread pool）。M4 處理。
+- [ ] **串流與輸入處理的延遲。** [服務](../engine/server/app.py) 已把輸入 tokenizer 工作移到背景執行緒，以鎖序列化共用狀態。輸出仍需逐步解碼。[M4 固定長度測試](hardware.md) 直接送 token ID，未涵蓋長文字模板與分詞時的排隊成本。
 - [ ] **串流格式有幾處是讀原始碼推出來的。** role chunk、finish chunk 的欄位（`prompt_token_ids`、`kv_transfer_params`、`weight_versions` 等 null 欄位）、usage chunk 只在 `include_usage` 時出現、`system_fingerprint` 的位置。`tests/conformance/` 的 harness 會在 fixture 回來後逐項比對。
 - [ ] **`--enable-prefix-caching` 會讓啟動失敗。** vLLM 預設開；本引擎在 M6 之前收到這個 flag 就報錯，而不是靜默不做。部署指令要拿掉它或改成 `--no-enable-prefix-caching`。
 - [ ] **Gateway 整合測試放在哪個 repo？Coding agent 能不能執行？**（計畫的 owner 問題）M3 驗收的第二項需要它；本 repo 沒有 gateway。
