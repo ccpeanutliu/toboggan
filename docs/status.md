@@ -1,6 +1,6 @@
 # 狀態
 
-最後更新：2026-12-29
+最後更新：2026-12-30
 
 先讀[現行目標](CONTEXT.md)和[本輪交接](HANDOFF.md)。[第一輪架構審查](audit/AUDIT.md)已有 Windows CPU [驗證紀錄](devlog/2026-12-17-architecture-audit.md)。Mac CPU 複核與三方審查已彙整於 [M3.5 計畫](audit/2026-12-20-m35a.md)。正式替換門檻為同條件下至少追平 vLLM。Qwen4 暫緩，原有工件保留為歷史紀錄。
 
@@ -11,7 +11,7 @@
 | M2 Engine loop 與雙 cache | 進行中（Mac 上的驗收已通過） | CPU 驗證通過，WSL 的 0.8B BF16 預設混批 14/18，選用逐請求計算及解碼重播後 18/18，見 [M4-D](devlog/2026-12-27-m4d-decode-graphs.md) |
 | M3 OpenAI-compatible server | 進行中（Mac 上的實作與測試完成） | 驗收的兩項（fixture 比對、gateway 整合測試）要等 GPU 環境的 fixture 與 owner 的回答 |
 | M3.5 驗收可信度與架構修正 | 本機開發與回歸已完成 | [A～E 收尾核對](#m35-本機開發收尾) 與 [E2l 實測](devlog/2026-12-26-m35e2l.md) |
-| M4 效能 | 進行中，預設路徑維持原狀 | [M4-A 融合 RMSNorm 實測](devlog/2026-12-27-m4a-rmsnorm.md)、[M4-B 混批診斷](devlog/2026-12-27-m4b-batch-drift.md)、[M4-C 正確性與成本](devlog/2026-12-27-m4c-request-local.md)、[M4-D 解碼重播](devlog/2026-12-27-m4d-decode-graphs.md)、[M4-E 動態流量](devlog/2026-12-27-m4e-dynamic-graphs.md)、[M4-F 共用暫存](devlog/2026-12-27-m4f-graph-budget.md)、[M4-G 流量與長度](devlog/2026-12-29-m4g-graph-sweep.md)、[M4-H 冷啟動](devlog/2026-12-29-m4h-graph-startup.md)、[M4-I](devlog/2026-12-29-m4i-chunked-prefill.md)、[M4-J](devlog/2026-12-29-m4j-serving-kernels.md) |
+| M4 效能 | 本機開發與對照已完成，正式驗收未完成 | [M4-A 融合 RMSNorm 實測](devlog/2026-12-27-m4a-rmsnorm.md)、[M4-B 混批診斷](devlog/2026-12-27-m4b-batch-drift.md)、[M4-C 正確性與成本](devlog/2026-12-27-m4c-request-local.md)、[M4-D 解碼重播](devlog/2026-12-27-m4d-decode-graphs.md)、[M4-E 動態流量](devlog/2026-12-27-m4e-dynamic-graphs.md)、[M4-F 共用暫存](devlog/2026-12-27-m4f-graph-budget.md)、[M4-G 流量與長度](devlog/2026-12-29-m4g-graph-sweep.md)、[M4-H 冷啟動](devlog/2026-12-29-m4h-graph-startup.md)、[M4-I](devlog/2026-12-29-m4i-chunked-prefill.md)、[M4-J](devlog/2026-12-29-m4j-serving-kernels.md)、[M4-K](devlog/2026-12-30-m4k-paired-http.md) |
 | M5 DeepSeek-V4.1-Flash-1214 | 未開始 | 先驗純文字路徑、量化與記憶體需求，待更新 M0 清單 |
 | M6 Prefix caching 與 MTP | 未開始 | |
 | M7 Prod hardening | 未開始 | |
@@ -95,17 +95,19 @@
 
 [M4-J](devlog/2026-12-29-m4j-serving-kernels.md) 新增 sm89 BF16 的選用服務設定。128 個新 token 搭配 512 個快取 token，注意力單項中位數從 221.7 降到 96.2 μs。加速組逐層 6/6、混批 18/18、HTTP 4/4。
 
-### M4-H 後的工作盤點
+[M4-K](devlog/2026-12-30-m4k-paired-http.md) 四輪共 112/112 筆合成 HTTP 請求成功。4070 SUPER、0.8B BF16 的 accelerated 對 local 吞吐中位數比為 Chatbot 2.60 倍、RAG 1.10 倍、Batch 1.33 倍。正式模型與 vLLM 對照尚未驗證。
 
-A～H 是開發記錄的分段，原計畫未指定結束字母。按[原計畫](PLAN.md#m4效能)、[現行決策](decisions/0001-models-and-performance.md)與目前實作，建議以以下三塊安排接下來的工作。各塊可能需要多輪開發。
+### M4-K 後的驗收盤點
 
-| 範圍 | 已有基礎 | 還缺的工作 |
+M4-A～K 是開發日誌的分段。以下按[計畫](PLAN.md#m4效能)與[最新決策](decisions/0001-models-and-performance.md)整理。
+
+| 範圍 | 已驗證 | 尚缺 |
 | --- | --- | --- |
-| 切分長輸入 | [排程器](../engine/core/scheduler.py) 已限制連續讀入，但單條超長輸入仍能獨占一次排程 | 先做 chunked prefill，驗證分段與一次讀完的輸出、KV、GDN 狀態，涵蓋取消、搶占後重算及對其他請求延遲的影響 |
-| 加速核心與服務整合 | 有選用的 RMSNorm 和特定 sm89 BF16 解碼圖，[載入器](../engine/loader/safetensors.py) 可選用，預設關閉 | 依硬體支援與量測選擇 GDN 讀入和注意力加速路徑，保留 reference 與回退，驗證服務啟動、數值、頻繁搶占及顯存 |
-| 固定工作負載對照 | [tools/bench](../tools/bench/__main__.py) 已能指定端點，有固定長度、並發與串流計時 | 對齊 Chatbot、RAG、Batch 的請求與配置，按相同模型版本、精度、硬體、請求序列比較 Toboggan 和 vLLM 的成功率、吞吐、首回應與每個後續 token 的時間 |
+| 長輸入 | M4-I 實作分段、取消、搶占重建及解碼穿插，sm89 BF16 在 64 與 128 兩種預算各 18/18 | 目標模型與完整長上下文測試 |
+| 服務與核心 | M4-A～J 有選用的正規化、分段注意力、GDN、共用解碼圖，sm89 加速設定維持 18/18 | sm80、sm90 的核心選擇與驗證，27B 的 M1、M2。預設路徑未切換 |
+| 固定工作負載 | M4-K 完成請求核對與三種 HTTP 工作負載，已在替身機對比兩種 Toboggan 設定 | 目標卡的 27B M0、fixture 與 vLLM 對照。暫無正式吞吐比 |
 
-正式驗收另需 Qwen3.8-27B 的 M0 缺口、golden、fixture 與 vLLM 基準。在 H100 對照吞吐，將 A100 實測寫入 `docs/hardware.md`，加速後重跑 M1/M2。原型的 70% 只作參考，正式替換須同條件至少追平 vLLM。上述替身機測試不能取代這些驗收。
+[硬體與重跑路徑](hardware.md) 分列 4070 SUPER、A100 和 H100 的證據。原型的 70% 只作參考，正式替換須同條件至少追平 vLLM。
 
 ## M0
 
