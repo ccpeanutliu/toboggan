@@ -1,8 +1,10 @@
-# A100 驗證前的環境檢查
+# 單張 A100 的 27B 數值驗證
 
-分支 `feat/a100-check`，基準 main `885b2fa`。本次只包含離線工具、測試和文件，未變更依賴與現有驗收流程。另一工作目錄的 M5-A 不在此分支。
+分支 `feat/verify-a100`，基於 `210e018`（#22，合入 main 後為 `a09be38`）。獨立工作目錄沒有納入另一分支的 M5-A 或機器上的套件版本調整。
 
-[開發日誌](devlog/2026-12-31-gpu-check.md) 記錄本機結果與限制。下一步在目標機執行 `.venv/bin/python -m tools.check_gpu`。確認四項通過並記下實際版本，再用 Qwen3.8-27B BF16 驗證單題與完整 Golden。WSL 的 4070 SUPER 已通過環境檢查，A100 與模型均待驗證。
+A100 環境檢查由操作者回報通過。接下來在目標機執行 `.venv/bin/python -m tools.verify_a100 --model-dir /models/Qwen3.8-27B`，替換成實際路徑。先讀 [硬體說明](hardware.md) 與 [開發日誌](devlog/2026-12-31-verify-a100.md)。查看 `work/verify-a100/report.json` 的首個失敗階段，修正後用原指令續跑。
+
+實測限微型模型與控制流程。27B BF16、FP32、vLLM 和完整 M0 缺口報告仍待驗證。讀本留在 Mac 忽略區。
 
 ## 上一階段 M4-K
 
