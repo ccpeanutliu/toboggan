@@ -1,6 +1,8 @@
 # 狀態
 
-最後更新：2026-12-30
+最後更新：2026-12-31
+
+新增[單機 CUDA 環境檢查](devlog/2026-12-31-gpu-check.md)，在載入權重前核對套件和 BF16 運算。A100 與正式模型尚未驗證。
 
 先讀[現行目標](CONTEXT.md)和[本輪交接](HANDOFF.md)。[第一輪架構審查](audit/AUDIT.md)已有 Windows CPU [驗證紀錄](devlog/2026-12-17-architecture-audit.md)。Mac CPU 複核與三方審查已彙整於 [M3.5 計畫](audit/2026-12-20-m35a.md)。正式替換門檻為同條件下至少追平 vLLM。Qwen4 暫緩，原有工件保留為歷史紀錄。
 
