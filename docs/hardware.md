@@ -6,6 +6,18 @@
 | A100，sm80 | Qwen3.8-27B BF16 | 未驗證。待 M0、M1/M2 與兩套服務的原始報告 |
 | H100，sm90 | Qwen3.8-27B BF16 | 未驗證。沒有對應 M0 基準，無法計算原型吞吐比 |
 
+## 先檢查 CUDA 環境
+
+在 repo 根目錄使用已裝好依賴的 Python 3.12 環境。需要 `uv`、`nvidia-smi` 和 GPU 套件，無需 Docker、權重或連外網。
+
+```bash
+.venv/bin/python -m tools.check_gpu
+```
+
+使用其他虛擬環境時，啟用後改用 `python -m tools.check_gpu`。指令不安裝或同步套件。它以相同的 Python 跑離線 `uv pip check`，列出實際套件版本（含 Triton 與 nvJitLink）、驅動清單、CUDA 架構、可用與總顯存（GiB）。每張 PyTorch 可見的卡都要通過加法與原生 BF16 矩陣乘法。需要限制卡數時沿用排程器分配的 `CUDA_VISIBLE_DEVICES`。
+
+最外層 `status` 為 `pass` 且退出碼為 0 才算通過。失敗時退出碼為 1，依序查看 `dependencies`、`packages`、`cuda`、`bf16`。CUDA 失敗時 BF16 顯示 `skip`。回報錯誤時留意隱去本機路徑。套件相依性通過不能證明與鎖定檔完全一致。這項檢查不評估模型能否放入顯存，通過後仍要另跑 [M0](m0-runbook.md)。
+
 ## 開發機的對照
 
 同一台機器依序跑 Toboggan 的 local 和 accelerated，兩者都開啟每步 128 token 的分段讀入。用戶端在本機走 HTTP 串流。下表是四輪各自的每秒輸出 token 數，左為 local、右為 accelerated。單位相同，越大越好。每輪每種設定、每個情境先暖身一筆。暖身是單筆，並不保證所有解碼圖都已建立。
