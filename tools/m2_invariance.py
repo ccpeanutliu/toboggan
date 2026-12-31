@@ -110,6 +110,8 @@ def main(argv: list[str] | None = None) -> int:
             {
                 "prompt": pid,
                 "prompt_tokens": len(x),
+                "alone_tokens": len(a),
+                "batch_tokens": len(b),
                 "first_diff": first,
                 "finish_reason": s.finish_reason,
                 "error": None if s.error is None else repr(s.error),

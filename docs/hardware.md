@@ -6,6 +6,24 @@
 | A100，sm80 | Qwen3.8-27B BF16 | 未驗證。待 M0、M1/M2 與兩套服務的原始報告 |
 | H100，sm90 | Qwen3.8-27B BF16 | 未驗證。沒有對應 M0 基準，無法計算原型吞吐比 |
 
+## 單張 A100 跑 Qwen3.8-27B BF16
+
+在 Linux repo 根目錄使用已裝好套件的 Python 環境。只需讓一張 A100 對 PyTorch 可見，建議使用空閒的 80 GB 卡。請把路徑換成包含 config.json、tokenizer.json、分片和索引的本機模型目錄。
+
+```bash
+.venv/bin/python -m tools.verify_a100 --model-dir /models/Qwen3.8-27B
+```
+
+不需要 Docker、網路或手寫 TOML。請保持模型唯讀。預設寫入 `work/verify-a100/`，用 `--work-dir` 改至容量足夠、模型目錄以外的磁碟。單份完整 BF16 Golden 初估約 9 GB，另留單題、日誌及報告空間。環境或權重改變會用新子目錄。建議在 tmux 內跑，模型載入與重讀分片需要時間。
+
+1. 核對 GPU、依賴、原生 BF16，再檢查架構、分片與檔案摘要。沒有外部校驗清單時，摘要只用來辨識本次輸入。
+2. 用 Hugging Face 為 Hello 產生單題參考結果，再讓 Toboggan 比對。通過才進入完整 20 題 Golden 與逐層比對。沿用 layerdiff 的容忍值和同分判定。
+3. 固定排除兩題長文，其他 18 題分別單跑和混批。兩邊都要產生 64 個片段，且每個編號相同。
+
+看 `work/verify-a100/report.json` 最外層的 `status`。只有 `pass` 且退出碼 0 算通過。遇錯退出 1，未執行階段保留 pending。Ctrl+C 退出 130。重跑同一指令可續跑，環境與權重仍會重新檢查。要強制重算加 `--no-resume`。每輪更新總報告，需要保留歷史時先另存。詳細結果及日誌見各階段的 `output` 和 `log`，可能含本機路徑與測試文字。顯存峰值是各子程序的 PyTorch 配置和保留量，單位為位元組，非全卡用量。
+
+這個流程只驗證單卡數值，不含 FP32、vLLM 服務對照、相容性或效能。更多限制見[開發日誌](devlog/2026-12-31-verify-a100.md)。
+
 ## 先檢查 CUDA 環境
 
 在 repo 根目錄使用已裝好依賴的 Python 3.12 環境。需要 `uv`、`nvidia-smi` 和 GPU 套件，無需 Docker、權重或連外網。
