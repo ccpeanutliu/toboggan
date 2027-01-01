@@ -320,3 +320,18 @@ def test_publisher_and_borrower_cannot_rewind_after_index_eviction():
         cm.free(s)
         assert s.shared_until == 0
     cm.check_idle()
+
+    # Reusing the same Sequence, slot and position must not revive an old view.
+    a = allocate(cm, ids)
+    stale = cm.view(Batch.from_seqs([a], is_prefill=True))
+    write(cm, a, 4)
+    assert store.publish(a)
+    cm.free(a)
+    a.num_computed = 0
+    cm.allocate(a, len(ids))
+    with pytest.raises(RuntimeError, match="stale"):
+        stale.append_kv(0, 0, x, x)
+    cm.free(a)
+    probe(cm, store, ids, 4)
+    store.clear()
+    cm.check_idle()

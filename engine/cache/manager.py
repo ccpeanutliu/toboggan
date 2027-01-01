@@ -197,6 +197,7 @@ class PagedCacheView:
         self.broken = False
         self._used = False
         self._seqs = tuple(batch.seqs)
+        self._allocations = tuple(s.kv_blocks for s in batch.seqs)
         self.starts = [s.num_computed for s in batch.seqs]
         self._slots = []
         self._blocks = []
@@ -216,6 +217,16 @@ class PagedCacheView:
             pos = torch.arange(end, device=cm.device)
             self._index.append(blocks[pos // bs] * bs + pos % bs)
 
+    def _check_owner(self, i: int) -> None:
+        seq = self._seqs[i]
+        if self.cm.prefix is not None and (
+            self._allocations[i] is not seq.kv_blocks
+            or self.starts[i] < seq.shared_until
+            or seq.state_slot != self._slots[i]
+            or seq.num_computed != self.starts[i]
+        ):
+            raise RuntimeError("stale view or attempted write into shared KV")
+
     def capacity(self, i: int) -> int:
         return len(self._blocks[i]) * self.cm.block_size
 
@@ -225,13 +236,7 @@ class PagedCacheView:
         if self._used:
             raise RuntimeError("這個 view 已經用過了；每次 forward 要重新呼叫 CacheManager.view")
         start, idx = self.starts[i], self._index[i]
-        seq = self._seqs[i]
-        if self.cm.prefix is not None and (
-            start < seq.shared_until
-            or seq.state_slot != self._slots[i]
-            or seq.num_computed != start
-        ):
-            raise RuntimeError("stale view or attempted write into shared KV")
+        self._check_owner(i)
         end = start + k.shape[0]
         if end != idx.numel():
             raise ValueError(
@@ -246,6 +251,7 @@ class PagedCacheView:
     def gdn_state(self, layer: int, i: int) -> GdnState:
         if self._used:
             raise RuntimeError("這個 view 已經用過了；每次 forward 要重新呼叫 CacheManager.view")
+        self._check_owner(i)
         slot = self._slots[i]
         return GdnState(conv=self.cm.conv[layer][slot], recurrent=self.cm.recurrent[layer][slot])
 
