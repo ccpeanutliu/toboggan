@@ -13,6 +13,7 @@ KV 不需要 snapshot：回到較早的位置後，之後的位置會被重新�
 from __future__ import annotations
 
 from dataclasses import dataclass
+from weakref import ReferenceType, ref
 
 import torch
 
@@ -33,6 +34,13 @@ class StateHandle:
     @property
     def nbytes(self) -> int:
         return sum(t.nbytes for t in (*self.conv.values(), *self.recurrent.values()))
+
+
+@dataclass
+class GdnPrefixState(StateHandle):
+    """A manager-bound pair of convolution and recurrent states at one position."""
+
+    owner: ReferenceType[PagedCacheManager]
 
 
 class PagedCacheManager:
@@ -137,11 +145,54 @@ class PagedCacheManager:
 
     # ---- state 的 snapshot 與 restore ----
 
-    def save_prefix_state(self, seq: Sequence):
-        raise NotImplementedError("cache does not support sharing this state")
+    def _gdn_prefix_slot(self, seq: Sequence, n: int) -> int:
+        slot = self._slot(seq)
+        if not 0 <= slot < self.num_slots or slot in self._free_slots:
+            raise ValueError("unallocated GDN prefix slot")
+        if type(n) is not int or not 0 < n <= min(
+            seq.num_tokens, len(seq.kv_blocks) * self.block_size
+        ):
+            raise ValueError("invalid GDN prefix length or insufficient KV capacity")
+        layers = {shape.layer for shape in self.spec.state_shapes}
+        if not layers or layers != self.conv.keys() or layers != self.recurrent.keys():
+            raise ValueError("incomplete GDN prefix layers")
+        return slot
 
-    def load_prefix_state(self, seq: Sequence, state) -> None:
-        raise NotImplementedError("cache does not support sharing this state")
+    @torch.no_grad()
+    def save_prefix_state(self, seq: Sequence) -> GdnPrefixState:
+        """Caller publishes only after forward and scheduler commit both succeed."""
+        self._gdn_prefix_slot(seq, seq.num_computed)
+        state = self.snapshot_state(seq)
+        return GdnPrefixState(state.num_tokens, state.conv, state.recurrent, ref(self))
+
+    @torch.no_grad()
+    def load_prefix_state(self, seq: Sequence, state: GdnPrefixState) -> None:
+        """Copy into a fresh slot. PrefixStore attaches the matching global pages."""
+        if not isinstance(state, GdnPrefixState) or state.owner() is not self:
+            raise ValueError("foreign GDN prefix state")
+        if seq.num_computed:
+            raise ValueError("expected a fresh GDN prefix slot")
+        slot = self._gdn_prefix_slot(seq, state.num_tokens)
+        # Validate both halves before the first copy. copy_ silently broadcasts
+        # mismatched shapes and converts dtypes, including recurrent FP32.
+        pairs = ((self.conv, state.conv), (self.recurrent, state.recurrent))
+        for pool, saved in pairs:
+            if pool.keys() != saved.keys():
+                raise ValueError("invalid GDN prefix layers")
+            for layer, t in pool.items():
+                src = saved[layer]
+                if (
+                    not isinstance(src, torch.Tensor)
+                    or src.shape != t.shape[1:]
+                    or src.dtype != t.dtype
+                    or src.device != t.device
+                    or src.layout != t.layout
+                ):
+                    raise ValueError("invalid GDN prefix tensor")
+        for pool, saved in pairs:
+            for layer, t in pool.items():
+                t[slot].copy_(saved[layer])
+        seq.num_computed = state.num_tokens
 
     def snapshot_state(
         self, seq: Sequence, device: torch.device | str | None = None
