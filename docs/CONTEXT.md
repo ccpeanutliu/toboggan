@@ -16,7 +16,7 @@ Toboggan 只支援選定的 LLM 架構。第一優先是可維護、可回退的
 
 ## 接手時如何判斷
 
-- [M6 減少重複運算](M6.md) 已核准，實作及微型驗證依 AGENTS.md 的 M6 例外。M5 正式驗收仍可獨立續跑。
+- [M6 減少重複運算](M6.md) 本機開發收尾。BF16 快取限完整相同提示，MTP 限離線實驗。M5 正式驗收後再用[M6 指南](m6-runbook.md)檢查快取和混批。
 - 以 [Roadmap](ROADMAP.md) 為準。[M5 執行計畫](M5-MUSE.md)已核准，包含限定的微型模型開發例外。原 DeepSeek M5-A 是歷史研究，不計入 Muse 進度。
 
 - [AGENTS.md](../AGENTS.md) 定義工作規則。M0 的 gap report 與 golden 仍是正式里程碑的前置條件。M1 可先對 0.8B 替身模型工作，不能把替身結果算作 27B 驗收。
