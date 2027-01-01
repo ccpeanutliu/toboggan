@@ -123,14 +123,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     if args.prefix_interval <= 0:
         problems.append("--prefix-interval 必須大於 0")
     if args.enable_prefix_caching:
-        if args.enable_chunked_prefill is False:
-            problems.append("--enable-prefix-caching 不能搭配 --no-enable-chunked-prefill")
         if args.block_size <= 0 or args.prefix_interval % args.block_size:
             problems.append("--prefix-interval 必須是正整數 --block-size 的倍數")
         if args.prefix_interval > args.max_num_batched_tokens:
             problems.append("--prefix-interval 不能超過 --max-num-batched-tokens")
-    if args.enable_chunked_prefill is None:
-        args.enable_chunked_prefill = args.enable_prefix_caching
     if args.speculative_config:
         problems.append("--speculative-config 僅有離線實驗，HTTP 尚未支援")
     if args.reasoning_parser and args.reasoning_parser not in REASONING_PARSERS:
@@ -159,6 +155,19 @@ def fingerprint() -> str:
         except (OSError, subprocess.CalledProcessError):
             commit = "dev"
     return f"llm-engine-{commit}"
+
+
+def resolve_chunked_prefill(args, dtype) -> bool:
+    import torch
+
+    requested = args.enable_chunked_prefill
+    if not args.enable_prefix_caching:
+        return bool(requested)
+    required = dtype == torch.float32
+    if requested is not None and requested != required:
+        flag = "--no-enable-chunked-prefill" if required else "--enable-chunked-prefill"
+        raise SystemExit(f"--enable-prefix-caching with {dtype} conflicts with {flag}")
+    return required
 
 
 def load_serving_model(path, dtype, device, profile):
@@ -266,6 +275,7 @@ def main(argv: list[str] | None = None) -> None:
         "float32": torch.float32,
         "float16": torch.float16,
     }[args.dtype]
+    args.enable_chunked_prefill = resolve_chunked_prefill(args, dtype)
     log.info("載入 %s（%s、%s）", model_dir, device, dtype)
     profile = os.environ.get("TOBOGGAN_PROFILE", "default")
     if args.enable_prefix_caching and profile != "default":

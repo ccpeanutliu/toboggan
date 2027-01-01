@@ -64,7 +64,8 @@ class LLMEngine:
             if exact:
                 # Changing prefill shapes changed BF16 answers even on a miss.
                 # Preserve the original prompt geometry and replay only exact inputs.
-                config = replace(config, scheduler=replace(config.scheduler, chunked_prefill=False))
+                if config.scheduler.chunked_prefill:
+                    raise ValueError("low precision prefix caching cannot use chunked prefill")
             else:
                 config = replace(
                     config,

@@ -88,7 +88,7 @@ def test_prefix_is_opt_in_and_uses_chunked_prefill():
     assert not args.enable_prefix_caching and not args.enable_chunked_prefill
     assert (args.prefix_entries, args.prefix_interval) == (4, 256)
     enabled = parse_args(base + ["--enable-prefix-caching"])
-    assert enabled.enable_prefix_caching and enabled.enable_chunked_prefill
+    assert enabled.enable_prefix_caching and enabled.enable_chunked_prefill is None
     disabled = parse_args(base + ["--no-enable-prefix-caching", "--enable-chunked-prefill"])
     assert not disabled.enable_prefix_caching and disabled.enable_chunked_prefill
 
@@ -96,7 +96,6 @@ def test_prefix_is_opt_in_and_uses_chunked_prefill():
 @pytest.mark.parametrize(
     "flags,expected",
     [
-        (["--no-enable-chunked-prefill"], "--no-enable-chunked-prefill"),
         (["--prefix-entries", "0"], "--prefix-entries"),
         (["--prefix-interval", "-1"], "--prefix-interval"),
         (["--block-size", "0"], "--block-size"),
@@ -154,3 +153,22 @@ def test_prefix_reserves_budget_before_override_and_checks_alignment(
     monkeypatch.setattr(type(tiny_model), "prefill_alignment", property(lambda self: 32))
     with pytest.raises(SystemExit, match="prefill_alignment"):
         cli.main(base)
+
+
+@pytest.mark.parametrize("fp32", [True, False])
+@pytest.mark.parametrize("requested", [True, False, None])
+def test_resolve_prefix_after_dtype(fp32, requested):
+    import torch
+
+    from engine.server.__main__ import resolve_chunked_prefill
+
+    flags = ["--model", "/m", "--enable-prefix-caching"]
+    if requested is not None:
+        flags.append("--enable-chunked-prefill" if requested else "--no-enable-chunked-prefill")
+    args = parse_args(flags)
+    dtype = torch.float32 if fp32 else torch.bfloat16
+    if requested is not None and requested != fp32:
+        with pytest.raises(SystemExit, match="chunked-prefill"):
+            resolve_chunked_prefill(args, dtype)
+    else:
+        assert resolve_chunked_prefill(args, dtype) is fp32
