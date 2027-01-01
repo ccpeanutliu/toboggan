@@ -1,10 +1,10 @@
 # M5 · Muse Glimmer 1.5 30B
 
-2027-01-01，分支 `feat/m5-muse-a`，基準 main `3068791`。[M5-Muse-A](devlog/2027-01-01-m5-muse-a.md) 已整合，重跑指令與實測數據見日誌。Mac 的讀本、原始報告及模型素材均不提交。工作目錄以遠端 main 合併結果為準。
+2027-01-01，分支 `feat/m5-muse-b`，基準 main `b7488f6`。[M5-Muse-B](devlog/2027-01-01-m5-muse-b.md) 已整合，重跑指令與實測數據見日誌。Mac 的讀本、原始報告及模型素材均不提交。工作目錄以遠端 main 合併結果為準。
 
-新增 tools/muse_preflight.py、tools/muse_inputs.py 與 configs/muse.sha256。固定 Meta 4bc2b405 的 7 份設定與模板檔、12 個 BF16 分片摘要。預設逐片驗證內容、張量名稱、形狀及資料型別，明確指定 --metadata-only 才只核對描述與輸入。
+在 tests/support/tiny.py 建立 seed 0 的 4 層 Muse，保留 3 層局部加 1 層全域注意力。tools/golden/muse_prompts.py 凍結 20 題、順序、真實與縮小的編號指紋。tools/golden/muse.py 用 Transformers 5.27.0 完整多模態類別的文字路徑，記錄嵌入、各層、最後正規化、每個位置的分數和逐步輸出。
 
-B 要凍結 20 題並產生微型模型的參考答案。實體權重驗證留給目標機。
+本機差距清單：微型 HF 參考已建立，仍缺獨立文字引擎逐層與生成比對、混批、HTTP 及三種流量對照。A 與 B 的本機門檻通過後可依限定例外進 C。正式 M0、真權重、30B Golden、A100 容量與 vLLM 差距報告仍待補。
 
 依[核准計畫](M5-MUSE.md)執行，每個 PR 由未參與實作的 subagent 獨立審查後才可合併。正式 30B、A100、vLLM 仍待實測。[DeepSeek 研究](ROADMAP.md)保留。
 
