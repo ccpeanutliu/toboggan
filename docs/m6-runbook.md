@@ -50,3 +50,26 @@ python -m tools.m6.mtp_bench --model-dir "$MODEL_DIR" --device cuda --max-tokens
 ```
 
 同一檔案內的長度 0 是關閉對照。每次只跑一題，只選最高分。先查 passed 和 failures，再看 accepted_fraction、replayed、target_calls、latency_ms 及 speedup_vs_off。包含前文、草稿、驗證與重播，未含模型載入。整批驗證會換計算形狀，必須逐編號核對。任一差異都不採用該速度。HTTP 沿用一般解碼，未開放推測設定。Muse 助手待獨立驗證。
+
+## 驗收快取開關與混批
+
+固定每筆 64 個輸出、忽略 EOS，獨立單跑關閉快取，接著對照開啟快取的正序、反序及長短混合。每個並行度都先預熱一筆，再用不同信任範圍探測隔離。請使用同一組權重與輸入比較。
+
+```bash
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 OMP_NUM_THREADS=1
+python -m tools.m6.accept --model tiny-muse --output work/m6/tiny-muse.json
+python -m tools.m6.accept --model tiny-qwen --output work/m6/tiny-qwen.json
+```
+
+以上是 CPU 版本。可加 `--device cuda` 跑原生 BF16。若有已核對的 M5-B 微型 Muse golden，可加 `--model-dir work/muse-golden`，省略時使用長度相同的合成輸入。兩者有不同 case_set_sha256，不可跨版本逐題比較。報告中 reuse 記錄使用部分前綴或完整提示。
+
+### A100 上的正式模型
+
+先依 [M5 指南](muse-runbook.md)完成關閉優化的驗證。停止占用同一張卡的推論服務，沿用指南中的 MODEL。Qwen 需另備 27B 本機目錄並先通過原驗證，設好 QWEN_DIR 才執行第二行。兩條獨立執行。
+
+```bash
+python -m tools.m6.accept --model muse --device cuda --model-dir "${MODEL:?}" --output work/m6/muse-30b.json
+python -m tools.m6.accept --model qwen --device cuda --model-dir "${QWEN_DIR:?}" --output work/m6/qwen-27b.json
+```
+
+正式模型與 A100 尚未實測。先確認退出碼為零，JSON 中 complete、passed 皆為 true。進入 sweeps 的 2、4、8，forward 和 reverse 的 same 都要 18，long 要 4。每組 warm_hit、scope_isolated、idle_after_clear 都要為 true。peak_decode_batch 需達並行度與題數的較小者，每題 joint_decode_steps 大於零。first_diff 是第一個不同位置，從 0 開始。任何失敗都維持原路徑。即使全部通過，仍需 M0、正式逐層與同卡 vLLM 對照才能判斷可否替換。
