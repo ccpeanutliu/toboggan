@@ -122,5 +122,5 @@
 - [ ] **CLI 預設值和 vLLM 不同的地方。** `--max-num-queued-reqs` 預設 512（vLLM 是不限，所以 vLLM 高負載時排隊、本引擎回 503；計畫要求 503，所以保留上限）。`--max-num-seqs` 預設 32（vLLM 依硬體決定，H100 上大很多；M4 調）。`--host` 沒給時只聽 `127.0.0.1`。除了 `127.0.0.1` 和 `::1`，都需要[服務金鑰](server-auth.md)。照抄 vLLM 部署指令時要注意這三個。
 - [ ] **串流與輸入處理的延遲。** [服務](../engine/server/app.py) 已把輸入 tokenizer 工作移到背景執行緒，以鎖序列化共用狀態。輸出仍需逐步解碼。[M4 固定長度測試](hardware.md) 直接送 token ID，未涵蓋長文字模板與分詞時的排隊成本。
 - [ ] **串流格式有幾處是讀原始碼推出來的。** role chunk、finish chunk 的欄位（`prompt_token_ids`、`kv_transfer_params`、`weight_versions` 等 null 欄位）、usage chunk 只在 `include_usage` 時出現、`system_fingerprint` 的位置。`tests/conformance/` 的 harness 會在 fixture 回來後逐項比對。
-- [ ] **`--enable-prefix-caching` 會讓啟動失敗。** vLLM 預設開；本引擎在 M6 之前收到這個 flag 就報錯，而不是靜默不做。部署指令要拿掉它或改成 `--no-enable-prefix-caching`。
+- [ ] **前綴快取預設關閉。** M6 起可依[操作指南](m6-runbook.md)在單一信任範圍內開啟。正式量測前仍採預設值。
 - [ ] **Gateway 整合測試放在哪個 repo？Coding agent 能不能執行？**（計畫的 owner 問題）M3 驗收的第二項需要它；本 repo 沒有 gateway。

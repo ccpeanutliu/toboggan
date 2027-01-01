@@ -2,14 +2,16 @@
 本引擎專屬的用 `llm_engine:` 前綴（計畫第 9 節）。
 
 label 和 vLLM 相同：`model_name`（第一個 served name）、`engine`（"0"）。只做計畫要求的與 M3 用得到的；
-prefix cache 與 MTP 的 metrics 在 M6。
+prefix cache 的查詢與命中以 token 為單位，另列請求次數。
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram, generate_latest
+
+from engine.cache.prefix import PrefixStats
 
 CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
 
@@ -21,6 +23,11 @@ class EngineStats:
     kv_usage: float  # 0..1
     state_slot_usage: float  # 0..1
     preemptions: int  # 累計
+    prefix: PrefixStats = field(default_factory=PrefixStats)
+    prefix_entries: int = 0
+    prefix_max_entries: int = 0
+    prefix_interval: int = 0
+    prefix_state_bytes: int = 0
 
 
 # vllm/v1/metrics/buckets.py
@@ -119,6 +126,31 @@ class Metrics:
         self.rejected = admission.labels(model_name, "max_num_queued_reqs")
         admission.labels(model_name, "max_num_queued_tokens")
         self._seen_preemptions = 0
+        # vllm/v1/metrics/loggers.py v0.35.0:622-638 counts tokens, not requests.
+        self._prefix_counters = {
+            "queried_tokens": counter("vllm:prefix_cache_queries", "Prompt tokens queried."),
+            "reused_tokens": counter("vllm:prefix_cache_hits", "Prompt tokens actually restored."),
+            "lookups": counter("llm_engine:prefix_cache_lookups", "Request prefix lookups."),
+            "hits": counter("llm_engine:prefix_cache_requests_hit", "Successful prefix lookups."),
+            "saves": counter("llm_engine:prefix_cache_saves", "Checkpoints saved."),
+            "evictions": counter("llm_engine:prefix_cache_evictions", "Checkpoints evicted."),
+            "save_seconds": counter(
+                "llm_engine:prefix_cache_save_seconds", "Host time saving checkpoints."
+            ),
+            "restore_seconds": counter(
+                "llm_engine:prefix_cache_restore_seconds", "Host time restoring checkpoints."
+            ),
+        }
+        self._seen_prefix = PrefixStats()
+        self.prefix_entries = gauge("llm_engine:prefix_cache_entries", "Resident checkpoints.")
+        self.prefix_limit = gauge("llm_engine:prefix_cache_max_entries", "Maximum checkpoints.")
+        self.prefix_interval = gauge(
+            "llm_engine:prefix_cache_interval_tokens", "Tokens between checkpoints."
+        )
+        self.prefix_state_bytes = gauge(
+            "llm_engine:prefix_cache_state_bytes",
+            "Resident checkpoint state in bytes, excluding shared KV pages.",
+        )
 
     def observe_request(
         self, times, reason: str, num_prompt: int, num_output: int, max_tokens: int
@@ -152,4 +184,14 @@ class Metrics:
         if stats.preemptions > self._seen_preemptions:
             self.preemptions.inc(stats.preemptions - self._seen_preemptions)
             self._seen_preemptions = stats.preemptions
+        self.prefix_entries.set(stats.prefix_entries)
+        self.prefix_limit.set(stats.prefix_max_entries)
+        self.prefix_interval.set(stats.prefix_interval)
+        self.prefix_state_bytes.set(stats.prefix_state_bytes)
+        for name, counter in self._prefix_counters.items():
+            current = getattr(stats.prefix, name)
+            previous = getattr(self._seen_prefix, name)
+            if current > previous:
+                counter.inc(current - previous)
+                setattr(self._seen_prefix, name, current)
         return generate_latest(self.registry)

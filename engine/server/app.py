@@ -175,13 +175,13 @@ class Server:
         def secs(a, b):
             return f"{b - a:.3f}s" if a is not None and b is not None else "-"
 
-        # 每個 request 一行（計畫第 10 節）；prefix cache 在 M6，目前命中數固定是 0
+        # 每個 request 一行（計畫第 10 節）
         log.info(
             "request %s finished=%s prompt_tokens=%d output_tokens=%d queue=%s ttft=%s e2e=%s "
-            "preemptions=%d prefix_hit_tokens=0",
+            "preemptions=%d prefix_hit_tokens=%d",
             rid, reason, n_prompt, num_output,
             secs(t.arrival, t.first_scheduled), secs(t.arrival, t.first_token), secs(t.arrival, t.finished),
-            stream.seq.num_preemptions,
+            stream.seq.num_preemptions, stream.seq.prefix_hit_tokens,
         )  # fmt: skip
 
 
