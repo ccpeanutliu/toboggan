@@ -6,7 +6,9 @@
 
 換機或開新對話時，先讀 [AGENTS.md](AGENTS.md)、[現行目標](docs/CONTEXT.md)和[本輪交接](docs/HANDOFF.md)。[原始計畫](docs/PLAN.md)保留早期設計，後續調整見[決策紀錄](docs/decisions/README.md)。
 
-[Muse 單卡驗收、服務與效能對照](docs/muse-runbook.md) · [現行 Roadmap](docs/ROADMAP.md) · [M5 Muse 分階段計畫](docs/M5-MUSE.md) · [DeepSeek 研究交接](docs/ROADMAP.md#deepseek-從哪裡接回)
+**[A100 80 GB 操作指南｜從更新 main、驗證 Muse Glimmer 1.5 30B 到啟動帶金鑰的 API](docs/muse-runbook.md)**
+
+[現行 Roadmap](docs/ROADMAP.md) · [M5 Muse 分階段計畫](docs/M5-MUSE.md) · [DeepSeek 研究交接](docs/ROADMAP.md#deepseek-從哪裡接回)
 
 [HTTP API 與服務金鑰](docs/server-auth.md) · 服務預設只聽 `127.0.0.1`。對外監聽前請設定 `TOBOGGAN_API_KEY`，跨機連線請使用 TLS。
 

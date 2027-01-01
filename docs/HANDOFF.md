@@ -1,5 +1,9 @@
 # M5 · Muse Glimmer 1.5 30B
 
+## 在 A100 上接手
+
+2027-01-02，分支 `docs/muse-a100-runbook`，基準 main `28288c3`。從[單卡操作指南](muse-runbook.md)依序執行。Mac 已用微型模型核對 HTTP 指令，89 項測試通過，重跑方式見[日誌](devlog/2027-01-02-muse-runbook.md)。本次只改文件，讀本與測試輸出留在 Mac。下一步是正式 30B 單卡驗收，通過後才啟動 API 並驗證金鑰。
+
 ## 共用服務補充
 
 2027-01-01，分支 `feat/server-bearer-auth`，基準 main `a2ee4cb`。服務改為預設只聽本機，設定 `TOBOGGAN_API_KEY` 後除健康探測外都需 Bearer 驗證。使用方式見[服務操作說明](server-auth.md)。本機 62 項針對性測試通過，範圍及重跑指令見[開發日誌](devlog/2027-01-01-server-api-key.md)。讀本與量測留在 Mac，沒有部署。下一步是在已分配的 A100 上做正式模型驗收，再測跨機代理和串流。
