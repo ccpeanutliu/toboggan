@@ -44,7 +44,8 @@ class LLMEngine:
             )
         self.model = model
         self.config = config
-        self.cache = PagedCacheManager(
+        manager = getattr(model, "cache_manager_cls", PagedCacheManager)
+        self.cache = manager(
             model.cache_spec,
             num_blocks=config.num_kv_blocks,
             block_size=config.block_size,

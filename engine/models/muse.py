@@ -24,7 +24,7 @@ from copy import copy
 import torch
 from torch import Tensor
 
-from engine.cache.muse import muse_cache_spec
+from engine.cache.muse import MuseCacheManager, muse_cache_spec
 from engine.cache.view import CacheView
 from engine.core.sequence import Batch
 from engine.kernels.reference.muse import MuseOps
@@ -33,6 +33,7 @@ from engine.loader.muse import MUSE_MEDIA_IDS, MuseWeights
 
 
 class MuseForCausalLM:
+    cache_manager_cls = MuseCacheManager
     request_local = True
     prefill_alignment = 1
 
