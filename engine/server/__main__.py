@@ -19,7 +19,7 @@ from pathlib import Path
 log = logging.getLogger("engine.server")
 
 REASONING_PARSERS = ("qwen3",)
-TOOL_PARSERS = ("qwen3_coder",)
+TOOL_PARSERS = ("qwen3_coder", "muse")
 CPU_KV_BYTES = 4 << 30  # CPU 上沒有 --gpu-memory-utilization 可用，KV cache 固定用 4 GiB
 CUDA_RESERVE_BYTES = 2 << 30  # activation 等的保留量（還沒有 profile，GPU 上未驗證）
 
@@ -41,7 +41,7 @@ def build_parser() -> argparse.ArgumentParser:
     # 跑起來必需的 vLLM 同名 flag
     p.add_argument("--dtype", default="auto", choices=("auto", "bfloat16", "float32", "float16"))
     p.add_argument("--enable-chunked-prefill", action=argparse.BooleanOptionalAction, default=False)
-    p.add_argument("--max-num-seqs", type=int, default=32)
+    p.add_argument("--max-num-seqs", type=int, default=None)
     p.add_argument(
         "--max-num-batched-tokens",
         type=int,
@@ -101,7 +101,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         parser.error("不支援的參數：" + ", ".join(flags) + "（支援的 flag 見 --help）")
     problems = []
     if args.tensor_parallel_size != 1:
-        problems.append("--tensor-parallel-size 目前只支援 1（TP 在 M5）")
+        problems.append("--tensor-parallel-size 目前只支援 1")
     if args.enable_prefix_caching:
         problems.append(
             "--enable-prefix-caching 還沒實作（M6），請拿掉或改用 --no-enable-prefix-caching"
@@ -176,8 +176,37 @@ def load_serving_model(path, dtype, device, profile):
     )
 
 
+def configure_muse(args, model_dir: Path, device: str, dtype, profile: str) -> bool:
+    """Select the pinned text release before allocating any device tensors."""
+    import torch
+
+    config = json.loads((model_dir / "config.json").read_text())
+    if args.max_num_seqs is None:
+        args.max_num_seqs = 1 if config.get("model_type") == "muse_glimmer" else 32
+    if config.get("model_type") != "muse_glimmer":
+        if args.tool_call_parser == "muse":
+            raise SystemExit("--tool-call-parser muse requires a Muse model")
+        return False
+    if profile != "default" or device != "cuda" or dtype != torch.bfloat16:
+        raise SystemExit("Muse 30B requires CUDA BF16 with the default profile")
+    if not torch.cuda.is_bf16_supported(including_emulation=False):
+        raise SystemExit("Muse requires native BF16")
+    if args.reasoning_parser or args.tool_call_parser not in (None, "muse"):
+        raise SystemExit("Muse chat handles recipients internally, use --tool-call-parser muse")
+    if args.max_model_len is None:
+        args.max_model_len = 8192
+    if not 1 <= args.max_model_len <= 8192 or not 1 <= args.max_num_seqs <= 8:
+        raise SystemExit("Muse M5 requires --max-model-len 1..8192 and --max-num-seqs 1..8")
+    if args.num_gpu_blocks_override is not None:
+        raise SystemExit("Muse sizes the cache from context length and concurrency")
+    if args.block_size < 1 or not 0 < args.gpu_memory_utilization <= 1:
+        raise SystemExit("invalid Muse cache budget")
+    return True
+
+
 def main(argv: list[str] | None = None) -> None:
-    args = parse_args(sys.argv[1:] if argv is None else argv)
+    argv = sys.argv[1:] if argv is None else argv
+    args = parse_args(argv)
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
     )
@@ -204,8 +233,22 @@ def main(argv: list[str] | None = None) -> None:
     }[args.dtype]
     log.info("載入 %s（%s、%s）", model_dir, device, dtype)
     profile = os.environ.get("TOBOGGAN_PROFILE", "default")
-    model, _report = load_serving_model(model_dir, dtype, device, profile)
-    log.info("profile=%s kernels=%s", profile, model.K.chosen)
+    muse = configure_muse(args, model_dir, device, dtype, profile)
+    if muse:
+        from engine.loader.muse import load_muse
+        from engine.models.muse import MuseForCausalLM
+        from tools.muse_preflight import inspect_release
+
+        release = inspect_release(model_dir)
+        log.info(
+            "Muse %s BF16 text, chat, streaming, tools=%s",
+            release["revision"],
+            args.enable_auto_tool_choice,
+        )
+        model = MuseForCausalLM(load_muse(model_dir, dtype, device))
+    else:
+        model, _report = load_serving_model(model_dir, dtype, device, profile)
+        log.info("profile=%s kernels=%s", profile, model.K.chosen)
     tok = Tokenizer(model_dir)
 
     spec = model.cache_spec
@@ -225,13 +268,22 @@ def main(argv: list[str] | None = None) -> None:
             )
         budget = requested - ours
         budget -= args.max_num_seqs * spec.state_bytes_per_seq + CUDA_RESERVE_BYTES
-        if model.decode_graphs is not None:
+        if not muse and model.decode_graphs is not None:
             # M4-F: 31.29 MiB of resident allocations, rounded up. Retain
             # CUDA_RESERVE_BYTES for activations and allocator overhead.
             budget -= 32 << 20
         num_blocks = int(budget // block_bytes)
     else:
         num_blocks = int(CPU_KV_BYTES // block_bytes)
+    if muse:
+        # A 1M-position checkpoint does not require allocating every remaining byte.
+        blocks_per_seq = (args.max_model_len + args.block_size - 1) // args.block_size
+        needed = blocks_per_seq * args.max_num_seqs
+        if num_blocks < needed:
+            raise SystemExit(
+                f"Muse needs {needed} KV blocks for the requested concurrency, got {num_blocks}"
+            )
+        num_blocks = needed
     if num_blocks <= 0:
         raise SystemExit(
             f"KV cache 沒有空間（算出 {num_blocks} 個 block），請調整 --gpu-memory-utilization"
@@ -303,6 +355,7 @@ def main(argv: list[str] | None = None) -> None:
             tool_parser=args.tool_call_parser if args.enable_auto_tool_choice else None,
             generation_defaults=defaults,
             fingerprint=fingerprint(),
+            muse=muse,
         ),
         AsyncEngine(engine, max_queued=args.max_num_queued_reqs),
         tok,
