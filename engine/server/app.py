@@ -21,9 +21,11 @@ from dataclasses import dataclass, field
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
+from engine.frontend.muse import muse_chat_prompt
 from engine.server.async_engine import AsyncEngine, EngineDead, EngineOverloaded, RequestStream
 from engine.server.messages import normalize_messages
 from engine.server.metrics import CONTENT_TYPE, Metrics
+from engine.server.muse_parser import MuseOutputParser
 from engine.server.output import OutputProcessor
 from engine.server.parser import Qwen3OutputParser, prompt_starts_in_reasoning
 from engine.server.protocol import (
@@ -68,6 +70,15 @@ class ServerConfig:
     tool_parser: str | None = None  # "qwen3_coder" 或 None（只有 enable_auto_tool_choice 時才有）
     generation_defaults: dict = field(default_factory=dict)
     fingerprint: str | None = None
+    muse: bool = False
+
+    def __post_init__(self):
+        if self.muse and (
+            self.reasoning_parser is not None or self.tool_parser not in (None, "muse")
+        ):
+            raise ValueError("Muse requires its own recipient parser and optional muse tool parser")
+        if not self.muse and self.tool_parser == "muse":
+            raise ValueError("the muse tool parser requires a Muse model")
 
 
 class Server:
@@ -80,6 +91,17 @@ class Server:
         hf = tokenizer.hf
         # 輸出 detokenizer 用獨立副本，避免輸入 tokenizer 在背景執行緒變動狀態時互相干擾
         self.output_hf = copy.deepcopy(hf)
+        if config.muse:
+            self.muse_stop_ids = {
+                token
+                for token in (
+                    _token_id(hf, "<|eot|>"),
+                    _token_id(hf, "<|end_of_text|>"),
+                    getattr(hf, "eos_token_id", None),
+                )
+                if token is not None
+            }
+            return
         self.special_ids = {
             k: _token_id(hf, t)
             for k, t in (
@@ -173,11 +195,18 @@ class Generation:
         server: Server,
         stream: RequestStream,
         stop: list[str],
-        parser: Qwen3OutputParser | None,
+        parser: Qwen3OutputParser | MuseOutputParser | None,
     ):
         self.server = server
         self.stream = stream
-        self.out = OutputProcessor(server.output_hf, stop=stop, prompt_ids=stream.seq.prompt_ids)
+        # Muse recipient controls are special tokens: stripping them would destroy
+        # the boundary between private text and the public answer.
+        self.out = OutputProcessor(
+            server.output_hf,
+            stop=stop,
+            prompt_ids=stream.seq.prompt_ids,
+            skip_special_tokens=not isinstance(parser, MuseOutputParser),
+        )
         self.parser = parser
         # 獨立於 OutputProcessor 的 stop 緩衝追蹤 reasoning 狀態，避免長 stop 字串讓
         # parser.in_reasoning 落後於 token id。初始狀態直接取自 parser（反映 prompt 與設定），
@@ -224,7 +253,18 @@ class Generation:
                 r, c, k = self._parse(tail.text)
                 reasoning, content, calls = reasoning + r, content + c, calls + k
                 if self.parser is not None:
-                    d = self.parser.finish()
+                    if isinstance(self.parser, MuseOutputParser):
+                        normal_end = (
+                            self.finish_reason == "stop"
+                            and self.stop_reason is None
+                            and bool(u.new_token_ids)
+                            and u.new_token_ids[-1] in self.server.muse_stop_ids
+                        )
+                        d = self.parser.finish(truncated=not normal_end)
+                        if self.parser.invalid:
+                            log.warning("Suppressed malformed or incomplete Muse output")
+                    else:
+                        d = self.parser.finish()
                     reasoning, content, calls = (
                         reasoning + d.reasoning,
                         content + d.content,
@@ -383,18 +423,34 @@ def build_app(server: Server) -> FastAPI:
                 '"auto" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set'
             )
 
-        kwargs = _template_kwargs(req.chat_template_kwargs, req.reasoning_effort)
-        messages = normalize_messages(req.messages)
-        try:
-            prompt_ids = await run_tokenizer(
-                server.tok.apply_chat_template,
-                messages,
-                tools=tools,
-                add_generation_prompt=True,
-                **kwargs,
-            )
-        except Exception as exc:  # jinja 的 TemplateError 等：vLLM 回 400
-            raise APIError(f"Chat template error: {exc}") from None
+        if server.cfg.muse:
+            # Replay our own completion messages without letting nullable response
+            # placeholders bypass the strict Muse history and argument checks.
+            messages = [_muse_history_message(m) for m in req.messages]
+            try:
+                prompt_ids = await run_tokenizer(
+                    muse_chat_prompt,
+                    server.tok,
+                    messages,
+                    tools=tools,
+                    reasoning_effort=req.reasoning_effort,
+                    chat_template_kwargs=req.chat_template_kwargs,
+                )
+            except ValueError as exc:
+                raise APIError(f"Chat template error: {exc}") from None
+        else:
+            kwargs = _template_kwargs(req.chat_template_kwargs, req.reasoning_effort)
+            messages = normalize_messages(req.messages)
+            try:
+                prompt_ids = await run_tokenizer(
+                    server.tok.apply_chat_template,
+                    messages,
+                    tools=tools,
+                    add_generation_prompt=True,
+                    **kwargs,
+                )
+            except Exception as exc:  # jinja 的 TemplateError 等：vLLM 回 400
+                raise APIError(f"Chat template error: {exc}") from None
 
         param = "max_completion_tokens" if req.max_completion_tokens is not None else "max_tokens"
         requested = (
@@ -408,7 +464,10 @@ def build_app(server: Server) -> FastAPI:
         stop = stop_strings(req)
 
         parser = None
-        if server.cfg.reasoning_parser or server.cfg.tool_parser:
+        if server.cfg.muse:
+            # Always parse recipients, even with no tools or public reasoning field.
+            parser = MuseOutputParser(tools=tools, keep_tool_calls=tool_choice == "auto")
+        elif server.cfg.reasoning_parser or server.cfg.tool_parser:
             thinking = bool(kwargs.get("enable_thinking", True))
             parser = Qwen3OutputParser(
                 reasoning=bool(server.cfg.reasoning_parser) and thinking,
@@ -528,6 +587,16 @@ def _template_kwargs(user: dict | None, reasoning_effort: str | None) -> dict:
         if "enable_thinking" not in user:
             kwargs["enable_thinking"] = reasoning_effort != "none"
     return kwargs
+
+
+def _muse_history_message(message: dict) -> dict:
+    if message.get("role") != "assistant":
+        return message
+    return {
+        key: value
+        for key, value in message.items()
+        if value is not None or key not in ("refusal", "audio", "function_call")
+    }
 
 
 def _normalize_tool_choice(tool_choice, tools):
