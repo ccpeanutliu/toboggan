@@ -2,7 +2,7 @@
 
 2027-01-01，分支 `feat/m5-muse-l`，基準 main `978dbea`。[M5-Muse-L](devlog/2027-01-01-m5-muse-l.md) 已整合，重跑指令與實測數據見日誌。Mac 的讀本、原始報告及模型素材均不提交。工作目錄以遠端 main 合併結果為準。
 
-tools/bench/muse.py 先核對 K，再以同一張卡輪流啟動 Toboggan 和 vLLM。muse_replay.py 重播 Chatbot、RAG、Batch 固定排程，muse_compare.py 逐筆驗證後分場景比較。[操作說明](../muse-runbook.md)列出參數、重跑與判讀方式。
+tools/bench/muse.py 先核對 K，再以同一張卡輪流啟動 Toboggan 和 vLLM。muse_replay.py 重播 Chatbot、RAG、Batch 固定排程，muse_compare.py 逐筆驗證後分場景比較。[操作說明](muse-runbook.md)列出參數、重跑與判讀方式。
 
 已交付 A–L 的本機程式、測試與文件。WSL 的 Tailscale SSH 需重新驗證，未補跑 4070 SUPER。正式 30B 需要 K 驗收與同卡成對重播，缺少可用 A100 及獲准的 vLLM 環境，不能確認可替換或切換流量。
 
