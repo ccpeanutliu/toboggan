@@ -31,3 +31,17 @@ python -m tools.m6.replay --device cuda --interval 64 --repeats 3 --output work/
 ```
 
 off 是整段讀取，cold 從空快取開始，warm 先跑一筆。isolated 每次用新的信任範圍，因此無命中。pressure_off 和 pressure 限縮容量。先確認 outputs_match，才比較同模型同一流量的 ranges。每組 P95 樣本很少，適合抓退步，不能當作正式服務保證。每步同步的 CUDA 數字包含等候 GPU 的時間。請獨占測試裝置重測效能。
+
+## 檢查 Qwen 內附草稿
+
+先看[草稿盤點](m6-drafts.md)。以下使用本機 Qwen3.5-0.8B，mtp_check 為 CPU FP32。比較工具的 CUDA 模式要求原生 BF16。若使用 27B，須先檢查實體分片及可用顯存，不要直接在小記憶體的電腦上轉 FP32。
+
+```bash
+export MODEL_DIR="$HOME/models/Qwen3.5-0.8B"
+python -m tools.m6.draft_probe --model-dir "$MODEL_DIR"
+python -m tools.m6.mtp_check --model-dir "$MODEL_DIR" --output work/m6/check.json
+python -m tools.m6.mtp_bench --model-dir "$MODEL_DIR" --device cuda --max-tokens 8 --warmup 1 --repeats 3 --output work/m6/serial.json
+python -m tools.m6.mtp_bench --model-dir "$MODEL_DIR" --device cuda --max-tokens 8 --warmup 1 --repeats 3 --packed --output work/m6/packed.json
+```
+
+同一檔案內的長度 0 是關閉對照。每次只跑一題，只選最高分。先查 passed 和 failures，再看 accepted_fraction、replayed、target_calls、latency_ms 及 speedup_vs_off。包含前文、草稿、驗證與重播，未含模型載入。整批驗證會換計算形狀，必須逐編號核對。任一差異都不採用該速度。HTTP 沿用一般解碼，未開放推測設定。Muse 助手待獨立驗證。
