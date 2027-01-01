@@ -1,10 +1,10 @@
 # M5 · Muse Glimmer 1.5 30B
 
-2027-01-01，分支 `feat/m5-muse-j`，基準 main `3f0aaa6`。[M5-Muse-J](devlog/2027-01-01-m5-muse-j.md) 已整合，重跑指令與實測數據見日誌。Mac 的讀本、原始報告及模型素材均不提交。工作目錄以遠端 main 合併結果為準。
+2027-01-01，分支 `feat/m5-muse-k`，基準 main `eefec6e`。[M5-Muse-K](devlog/2027-01-01-m5-muse-k.md) 已整合，重跑指令與實測數據見日誌。Mac 的讀本、原始報告及模型素材均不提交。工作目錄以遠端 main 合併結果為準。
 
-engine/server 把 Muse 接到既有聊天、補全、串流、模型清單和健康檢查。依 config 選擇引擎，檢查權重與原生 BF16，預設 1 筆、總長度 8,192，要求超額直接拒絕。啟動與限制見 [操作說明](../muse-runbook.md)。
+新增 tools.verify_muse，依[單卡說明](../muse-runbook.md)檢查裝置與實體權重，再分程序執行 HF、引擎、混批與 HTTP。每個階段有報告、退出碼、耗時與顯存紀錄。
 
-K 要在單卡環境用真模型串起數值、混批與 HTTP 驗收，保留可續跑的紀錄。
+L 要固定三種可重播的流量，交替量測兩套服務。公司 A100 需由獲授權的操作者執行，正式數值和效能仍待測。
 
 依[核准計畫](M5-MUSE.md)執行，每個 PR 由未參與實作的 subagent 獨立審查後才可合併。正式 30B、A100、vLLM 仍待實測。[DeepSeek 研究](ROADMAP.md)保留。
 
