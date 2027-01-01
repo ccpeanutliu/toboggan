@@ -1,10 +1,10 @@
 # M5 · Muse Glimmer 1.5 30B
 
-2027-01-01，分支 `feat/m5-muse-d`，基準 main `32425e2`。[M5-Muse-D](devlog/2027-01-01-m5-muse-d.md) 已整合，重跑指令與實測數據見日誌。Mac 的讀本、原始報告及模型素材均不提交。工作目錄以遠端 main 合併結果為準。
+2027-01-01，分支 `feat/m5-muse-e`，基準 main `9a05f95`。[M5-Muse-E](devlog/2027-01-01-m5-muse-e.md) 已整合，重跑指令與實測數據見日誌。Mac 的讀本、原始報告及模型素材均不提交。工作目錄以遠端 main 合併結果為準。
 
-engine/kernels/reference/muse.py 用 PyTorch 串起嵌入正規化、Q/K 尺度、位置旋轉、注意力後的閘門、殘差、SwiGLU 與輸出分數。來源與授權列於 THIRD_PARTY.md。
+engine/kernels/reference/muse_attention.py 按 256 個查詢切段，對齊共用的鍵和值。局部層只看含當前位置的最近 2,048 個位置，全域層保留所有前文。
 
-E 要驗證真正的注意力範圍，特別是跨窗的第一個位置。
+F 要解決舊資料何時能安全覆寫，以及多位使用者如何共用記憶體。
 
 依[核准計畫](M5-MUSE.md)執行，每個 PR 由未參與實作的 subagent 獨立審查後才可合併。正式 30B、A100、vLLM 仍待實測。[DeepSeek 研究](ROADMAP.md)保留。
 

@@ -36,3 +36,4 @@
 - Copyright 2026 the HuggingFace Team. All rights reserved.
 - [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0)
 - `engine/kernels/reference/muse.py` 沿用正規化、位置旋轉、注意力投影、閘門、前饋和輸出分數的運算順序。改用純文字權重表、單筆輸入與獨立的運算函式，省略訓練、視覺輸入與 HF 快取。
+- `engine/kernels/reference/muse_attention.py` 依相同來源的 repeat_kv、eager_attention_forward 與 `masking_utils.py` 的 sliding_window_overlay，按查詢區段建立絕對位置遮罩。
