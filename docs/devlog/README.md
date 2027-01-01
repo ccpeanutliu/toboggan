@@ -16,9 +16,13 @@
 
 ## 清單
 
+- [2027-01-01：M5 選擇 Muse Glimmer 1.5，保留 DeepSeek 研究並規劃分階段交付](2027-01-01-m5-muse-plan.md)
+
 - [2026-12-31：單張 A100 的 Qwen3.8-27B BF16 驗證流程](2026-12-31-verify-a100.md)
 
 - [2026-12-31：在載入模型前檢查單機 CUDA 與 BF16](2026-12-31-gpu-check.md)
+
+- [2026-12-30：DeepSeek 純文字與容量清點（歷史 M5-A）](2026-12-30-m5a-deepseek-preflight.md)
 
 - [2026-12-30：M4-K 固定三組 HTTP 請求，逐項比較吞吐與延遲](2026-12-30-m4k-paired-http.md)
 

@@ -15,6 +15,9 @@
 - 這個專案不走 Trello，照計畫直接實作。
 - **2026-12-09：先用替身模型開始 M1，GPU 上的驗證之後補。** Qwen3.5-0.8B 與 Qwen3.8-27B 是同一個架構（`model_type: qwen3_5`），可以在 Mac 的 CPU 上產生真實權重的 golden。所以 M1 先對它的 golden 開發，不等 GPU 環境的 gap report。27B 的 golden、gap report 與 GPU 上的驗收仍然要補，補上之前 M1 不算完成。設定檔是 `configs/proxy.qwen3_5_0_8b.toml`。
 
+- **2027-01-01：owner 核准 [M5 Muse 整案](docs/M5-MUSE.md) 的 PR 0 及 A–L。** 階段內由 subagent 分工平行開發。每個 PR 都要有未參與該 PR 實作的 subagent 獨立審查，修正後重審最終版本，測試與必要 CI 通過才合併。此範圍已授權 commit、push、開 PR、修復與 merge，無須逐次詢問。不得擴及部署、依賴變更、其他里程碑或放寬驗收。
+- **第 10 條限期例外。** A、B 完成可重跑的微型 HF Golden 與本機差距清單後，允許開發 Muse C–J 引擎與服務及 K、L 工具。僅限本次固定版本的純文字模型，模型或基準失效時先重驗，M5 結束或 owner 撤回即失效。正式 M0、30B 數值與 vLLM 對照仍須實測。
+
 ## 本機互動讀本
 
 ### 寫給第一次接觸 Toboggan 的人
@@ -51,7 +54,7 @@
 7. **小步前進。** 一次做一件事，做完時測試與 lint 全綠，並更新 `docs/status.md`。
 8. **授權。** 從其他專案複製程式碼前先確認 license，保留原始版權聲明，記錄在 `THIRD_PARTY.md`。
 9. **依賴固定版本。** `pyproject.toml` 裡全部 pin。升版單獨做，並重跑 golden。
-10. **從 M0 開始。** gap report 與 golden 存在之前，不寫 engine 程式碼。例外見上方 owner 在 2026-12-09 的指示：Qwen3.8 架構的 M1 可以先對替身模型的 golden 開發。
+10. **從 M0 開始。** gap report 與 golden 存在之前，不寫 engine 程式碼。例外見上方 owner 在 2026-12-09 的指示：Qwen3.8 架構的 M1 可以先對替身模型的 golden 開發。Muse 另依上方 2027-01-01 限期例外。
 
 ## 開發環境的限制
 

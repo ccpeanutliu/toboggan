@@ -2,7 +2,7 @@
 
 Dec 8, 2026 · @Peanut
 
-> 這份文件保留原始規劃。2026-12-17 更新的[模型順序與正式效能門檻](decisions/0001-models-and-performance.md)優先於本文對 Qwen4 和 90% 的描述。換機接手請讀 [HANDOFF.md](HANDOFF.md)。
+> 現行順序見 [Roadmap](ROADMAP.md) 和 [0002](decisions/0002-muse-before-deepseek.md)。M5 為 [Muse Glimmer 1.5](M5-MUSE.md)，DeepSeek 後移。這份文件保留原始規劃。2026-12-17 更新的[模型順序與正式效能門檻](decisions/0001-models-and-performance.md)優先於本文對 Qwen4 和 90% 的描述。換機接手請讀 [HANDOFF.md](HANDOFF.md)。
 
 ## 1. 目的與範圍
 
@@ -275,7 +275,7 @@ y = K.gdn_decode_step(q, k, v, beta, gate, state)
 - `tools/bench`：固定 workload，可同時打本引擎與 vLLM。
 - 驗收：H100 上吞吐量達 M0 baseline 的 70%；A100 上的數字寫入 `docs/hardware.md`；加速後 M1 與 M2 的驗收仍然通過。
 
-### M5：Qwen4-35B-A3B
+### M5：Qwen4-35B-A3B（歷史方案，已由 [Muse 計畫](M5-MUSE.md) 取代）
 
 - MoE：先 reference，再 grouped GEMM。
 - QSA：indexer、block 選擇（top 512 blocks 加目前未滿的 block）、block gather、attention。
