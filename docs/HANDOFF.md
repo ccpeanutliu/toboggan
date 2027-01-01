@@ -1,10 +1,10 @@
 # M5 · Muse Glimmer 1.5 30B
 
-2027-01-01，分支 `feat/m5-muse-l`，基準 main `978dbea`。[M5-Muse-L](devlog/2027-01-01-m5-muse-l.md) 已整合，重跑指令與實測數據見日誌。Mac 的讀本、原始報告及模型素材均不提交。工作目錄以遠端 main 合併結果為準。
+2027-01-01，分支 `docs/m5-muse-h-cuda`，基準 main `8e55274`。A–L 本機程式、測試與文件已合併。WSL2 連線恢復後，在獨立目錄核對離線包並完成 [H 的 GPU 補測](devlog/2027-01-01-m5-muse-h.md)。RTX 4070 SUPER 上微型 BF16 單跑與 Hugging Face 相符 20/20。並行 2、4、8 筆時，正反序各 18/18、長短交錯各 4/4，與同卡單跑一致。重跑指令見 H。原始量測、模型素材與互動讀本不提交。
 
-tools/bench/muse.py 先核對 K，再以同一張卡輪流啟動 Toboggan 和 vLLM。muse_replay.py 重播 Chatbot、RAG、Batch 固定排程，muse_compare.py 逐筆驗證後分場景比較。[操作說明](muse-runbook.md)列出參數、重跑與判讀方式。
+[M5-Muse-L](devlog/2027-01-01-m5-muse-l.md) 的比較工具先核對 K，再用同一張卡輪流啟動 Toboggan 和 vLLM，分別比較 Chatbot、RAG、Batch。下一步見[單卡操作說明](muse-runbook.md)。
 
-已交付 A–L 的本機程式、測試與文件。WSL 的 Tailscale SSH 需重新驗證，未補跑 4070 SUPER。正式 30B 需要 K 驗收與同卡成對重播，缺少可用 A100 及獲准的 vLLM 環境，不能確認可替換或切換流量。
+正式 30B 需要 K 驗收與同卡成對重播，缺少可用 A100 及獲准的 vLLM 環境，不能確認可替換或切換流量。
 
 依[核准計畫](M5-MUSE.md)執行，每個 PR 由未參與實作的 subagent 獨立審查後才可合併。正式 30B、A100、vLLM 仍待實測。[DeepSeek 研究](ROADMAP.md)保留。
 
