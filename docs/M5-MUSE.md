@@ -55,6 +55,6 @@
 
 ## 公司機器的最後一段
 
-規劃在 K 提供 `.venv/bin/python -m tools.verify_muse --model-dir /path/to/Muse-Glimmer-1.5-30B`。這是預計介面，目前不能執行。使用既有 Python 和核准的套件，不跑 uv sync、不連外、不需要 Docker。不占用其他人分配的卡。透過核准的離線管道備妥模型及分詞器。vLLM 在獨立環境啟動或使用獲授權的相同硬體端點，先驗版本及模板能否實際跑通。
+K 已提供 `.venv/bin/python -m tools.verify_muse --model-dir /path/to/Muse-Glimmer-1.5-30B`。見[單卡操作說明](muse-runbook.md)。正式結果待實測。使用既有 Python 和核准的套件，不跑 uv sync、不連外、不需要 Docker。不占用其他人分配的卡。透過核准的離線管道備妥模型及分詞器。vLLM 在獨立環境啟動或使用獲授權的相同硬體端點，先驗版本及模板能否實際跑通。
 
 若只有使用者能登入，將所需操作合併為一次可續跑的驗收流程，提供可帶出的精簡報告。缺權重、目標機或可用對照時，明確列出最後成功階段、阻礙和下一條指令。**程式交付、30B 數值驗收、vLLM 對照及准許上線分別登記。**
