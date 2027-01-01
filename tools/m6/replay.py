@@ -276,6 +276,7 @@ def run(device: str, repeats: int, interval: int):
         "block_size": BLOCK_SIZE,
         "output_tokens": PARAMS.max_tokens,
         "repeats": repeats,
+        "reuse": "exact_prompt" if device == "cuda" else "prefix",
         "outputs_match": all(
             item["outputs_match"] for groups in results.values() for item in groups.values()
         ),
@@ -285,7 +286,7 @@ def run(device: str, repeats: int, interval: int):
             "Warm primes the first case once. Isolated gives every request a fresh scope. Pressure uses a smaller pool.",
             "CPU cache bytes count allocated pool tensors plus snapshots sampled at step boundaries, excluding temporary buffers.",
             "CUDA synchronizes each step. Process peak includes weights. Prefix timers count host submission only.",
-            "Outputs and stop reasons compared to the first unchunked cache-off replay; differences include splitting effects.",
+            "Outputs and stop reasons compared to the first unchunked cache-off replay; FP32 differences include splitting effects.",
         ],
         "models": results,
     }

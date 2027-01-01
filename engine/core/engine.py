@@ -12,7 +12,7 @@ from time import monotonic
 import torch
 
 from engine.cache.manager import PagedCacheManager
-from engine.cache.prefix import PrefixStore
+from engine.cache.prefix import ExactPromptStore, PrefixStore
 from engine.core.sampler import Sampler
 from engine.core.scheduler import Scheduler, SchedulerConfig
 from engine.core.sequence import Batch, SamplingParams, Sequence
@@ -44,6 +44,7 @@ class LLMEngine:
         alignment = getattr(model, "prefill_alignment", 1)
         if type(config.prefix_entries) is not int or config.prefix_entries < 0:
             raise ValueError("prefix_entries must be a nonnegative integer")
+        exact = config.prefix_entries and model.dtype != torch.float32
         if config.prefix_entries:
             stride = config.prefix_interval
             if (
@@ -57,13 +58,21 @@ class LLMEngine:
                 raise ValueError(
                     "prefix_interval must fit the budget and align with model and block"
                 )
+            if exact and not getattr(model, "request_local", False):
+                raise ValueError("low precision prefix caching requires request_local=True")
             # Identical chunk boundaries on a miss and when resuming a saved prefix.
-            config = replace(
-                config,
-                scheduler=replace(
-                    config.scheduler, chunked_prefill=True, max_num_batched_tokens=stride
-                ),
-            )
+            if exact:
+                # Changing prefill shapes changed BF16 answers even on a miss.
+                # Preserve the original prompt geometry and replay only exact inputs.
+                if config.scheduler.chunked_prefill:
+                    raise ValueError("low precision prefix caching cannot use chunked prefill")
+            else:
+                config = replace(
+                    config,
+                    scheduler=replace(
+                        config.scheduler, chunked_prefill=True, max_num_batched_tokens=stride
+                    ),
+                )
         if config.scheduler.chunked_prefill and config.scheduler.max_num_batched_tokens % alignment:
             raise ValueError(
                 f"chunked prefill requires max_num_batched_tokens divisible by {alignment}"
@@ -79,9 +88,8 @@ class LLMEngine:
             device=model.device,
         )
         if config.prefix_entries:
-            PrefixStore(
-                self.cache, interval=config.prefix_interval, max_entries=config.prefix_entries
-            )
+            store = ExactPromptStore if exact else PrefixStore
+            store(self.cache, interval=config.prefix_interval, max_entries=config.prefix_entries)
         self.scheduler = Scheduler(
             config.scheduler,
             self.cache,
@@ -143,6 +151,31 @@ class LLMEngine:
             rows.append(hidden)
         return torch.cat(rows, dim=0)
 
+    def _exact_prompts(self, batch: Batch, store: ExactPromptStore) -> torch.Tensor:
+        """Keep the scheduled cursor unchanged until commit (including on hits)."""
+        rows = []
+        for seq in batch.seqs:
+            if seq.output_ids:
+                rows.append(
+                    self._restore_prefixes(
+                        Batch.from_seqs([seq], is_prefill=True, device=self.model.device)
+                    )
+                )
+                continue
+            cursor = replace(seq)
+            row = store.restore_prompt(cursor)
+            if row is None:
+                part = Batch.from_seqs([cursor], is_prefill=True, device=self.model.device)
+                row = self.model.forward(part, self.cache.view(part))
+                cursor.num_computed = len(seq.prompt_ids)
+                store.publish_prompt(cursor, row)
+            else:
+                seq.prefix_hit_tokens = cursor.num_computed
+            # The cursor shares this sequence's slot and mutable block list.
+            seq.shared_until = cursor.shared_until
+            rows.append(row)
+        return torch.cat(rows)
+
     @torch.inference_mode()
     def step(self) -> list[Sequence]:
         """跑一步，回傳這一步結束的 sequence。
@@ -159,7 +192,7 @@ class LLMEngine:
         self.num_steps += 1
         try:
             prefix = self.cache.prefix
-            if prefix is not None and batch.is_prefill:
+            if prefix is not None and batch.is_prefill and not isinstance(prefix, ExactPromptStore):
                 for seq in batch.seqs:
                     if seq.num_computed == 0 and not seq.output_ids:
                         hit = prefix.restore(seq)
@@ -167,7 +200,11 @@ class LLMEngine:
                             # Only split prompts have a full checkpoint plus a tail.
                             seq.prefix_hit_tokens = hit
                             batch = self.scheduler.resume_prefill(seq)
-            if batch.is_prefill and self.scheduler.config.chunked_prefill and len(batch.seqs) == 1:
+            if batch.is_prefill and isinstance(prefix, ExactPromptStore):
+                hidden = self._exact_prompts(batch, prefix)
+            elif (
+                batch.is_prefill and self.scheduler.config.chunked_prefill and len(batch.seqs) == 1
+            ):
                 # A preempted sequence is restored in its original order. Decode
                 # previously generated tokens without sampling or dispatching them.
                 seq = batch.seqs[0]

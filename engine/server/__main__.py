@@ -41,11 +41,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--enable-prefix-caching",
         action=argparse.BooleanOptionalAction,
         default=False,
-        help="啟用後自動分段讀入前文。僅限單一信任範圍，整個服務實例共用，不能跨租戶",
+        help="FP32 分段，低精度限完整相同輸入。僅限單一信任範圍，整個服務實例共用，不能跨租戶",
     )
     p.add_argument("--prefix-entries", type=int, default=4, help="最多保留的前綴保存點數，預設 4")
     p.add_argument(
-        "--prefix-interval", type=int, default=256, help="每隔多少 token 保存一次，預設 256"
+        "--prefix-interval",
+        type=int,
+        default=256,
+        help="FP32 分段間距，低精度輸入長度須超過此值，預設 256",
     )
     p.add_argument("--enable-auto-tool-choice", action="store_true")
     p.add_argument("--tool-call-parser", default=None)
@@ -120,16 +123,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     if args.prefix_interval <= 0:
         problems.append("--prefix-interval 必須大於 0")
     if args.enable_prefix_caching:
-        if args.enable_chunked_prefill is False:
-            problems.append("--enable-prefix-caching 不能搭配 --no-enable-chunked-prefill")
         if args.block_size <= 0 or args.prefix_interval % args.block_size:
             problems.append("--prefix-interval 必須是正整數 --block-size 的倍數")
         if args.prefix_interval > args.max_num_batched_tokens:
             problems.append("--prefix-interval 不能超過 --max-num-batched-tokens")
-    if args.enable_chunked_prefill is None:
-        args.enable_chunked_prefill = args.enable_prefix_caching
     if args.speculative_config:
-        problems.append("--speculative-config 還沒實作（M6）")
+        problems.append("--speculative-config 僅有離線實驗，HTTP 尚未支援")
     if args.reasoning_parser and args.reasoning_parser not in REASONING_PARSERS:
         problems.append(
             f"--reasoning-parser 只支援 {REASONING_PARSERS}，收到 {args.reasoning_parser!r}"
@@ -156,6 +155,19 @@ def fingerprint() -> str:
         except (OSError, subprocess.CalledProcessError):
             commit = "dev"
     return f"llm-engine-{commit}"
+
+
+def resolve_chunked_prefill(args, dtype) -> bool:
+    import torch
+
+    requested = args.enable_chunked_prefill
+    if not args.enable_prefix_caching:
+        return bool(requested)
+    required = dtype == torch.float32
+    if requested is not None and requested != required:
+        flag = "--no-enable-chunked-prefill" if required else "--enable-chunked-prefill"
+        raise SystemExit(f"--enable-prefix-caching with {dtype} conflicts with {flag}")
+    return required
 
 
 def load_serving_model(path, dtype, device, profile):
@@ -263,6 +275,7 @@ def main(argv: list[str] | None = None) -> None:
         "float32": torch.float32,
         "float16": torch.float16,
     }[args.dtype]
+    args.enable_chunked_prefill = resolve_chunked_prefill(args, dtype)
     log.info("載入 %s（%s、%s）", model_dir, device, dtype)
     profile = os.environ.get("TOBOGGAN_PROFILE", "default")
     if args.enable_prefix_caching and profile != "default":
@@ -282,6 +295,8 @@ def main(argv: list[str] | None = None) -> None:
         model = MuseForCausalLM(load_muse(model_dir, dtype, device))
     else:
         model, _report = load_serving_model(model_dir, dtype, device, profile)
+        if args.enable_prefix_caching and dtype != torch.float32:
+            model.request_local = True
         log.info("profile=%s kernels=%s", profile, model.K.chosen)
     tok = Tokenizer(model_dir)
 
@@ -290,12 +305,14 @@ def main(argv: list[str] | None = None) -> None:
     entries = args.prefix_entries if args.enable_prefix_caching else 0
     reserved = entries * spec.state_bytes_per_seq
     if entries:
+        if dtype != torch.float32:
+            reserved += entries * (block_bytes + model.cfg.hidden_size * dtype.itemsize)
+            log.warning("低精度只重用完全相同的提示，保留整段讀取。interval 為嚴格長度下限。")
         alignment = getattr(model, "prefill_alignment", 1)
         if args.prefix_interval % alignment:
             raise SystemExit(f"--prefix-interval 必須是模型 prefill_alignment {alignment} 的倍數")
         log.warning(
-            "啟用前綴快取與分段 prefill，整個實例僅限單一信任範圍。"
-            "entries=%d interval=%d state_budget_bytes=%d",
+            "啟用前綴快取，整個實例僅限單一信任範圍。entries=%d interval=%d state_budget_bytes=%d",
             entries,
             args.prefix_interval,
             reserved,
