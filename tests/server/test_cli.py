@@ -57,3 +57,27 @@ def test_unsupported_flags_fail_at_startup(argv, message, capsys):
         parse_args(argv)
     assert e.value.code == 2
     assert message in capsys.readouterr().err
+
+
+def test_local_only_by_default():
+    assert parse_args(["--model", "/m"]).host == "127.0.0.1"
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "::", "192.0.2.1", "example.test", ""])
+def test_external_bind_requires_key_before_loading_weights(host, monkeypatch):
+    from engine.server.__main__ import main
+
+    monkeypatch.delenv("TOBOGGAN_API_KEY", raising=False)
+    with pytest.raises(SystemExit, match="TOBOGGAN_API_KEY"):
+        main(["--model", "/nonexistent", "--host", host])
+
+
+@pytest.mark.parametrize("value", ["", " ", "bad key", "bad\nkey", "無效", "bad,key", "=bad"])
+def test_invalid_key_fails_closed_even_locally(value, monkeypatch):
+    from engine.server.__main__ import main
+
+    monkeypatch.setenv("TOBOGGAN_API_KEY", value)
+    with pytest.raises(SystemExit, match="TOBOGGAN_API_KEY") as exc:
+        main(["--model", "/nonexistent"])
+    if value.strip():
+        assert value not in str(exc.value)

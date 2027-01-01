@@ -53,6 +53,29 @@ def test_rounds_are_alternated_and_not_merged_with_old_measurements(paired, monk
         muse.measure(*paired, 3, 8, "vllm")
 
 
+def test_service_key_is_private_to_parent_during_local_benchmark(paired, monkeypatch):
+    monkeypatch.setenv("TOBOGGAN_API_KEY", "test-secret")
+    seen = []
+
+    def version(cmd, *, env, **kwargs):
+        assert "TOBOGGAN_API_KEY" not in env
+        seen.append("version")
+        return "test-version"
+
+    def run(name, *args):
+        assert "TOBOGGAN_API_KEY" not in args[-1]
+        seen.append(name)
+        return {"served": name}
+
+    monkeypatch.setattr(muse.subprocess, "check_output", version)
+    monkeypatch.setattr(muse, "run_server", run)
+    monkeypatch.setattr(muse, "compare", lambda rows: {})
+    muse.measure(*paired, 3, 1, "vllm")
+    assert seen[0] == "version" and seen.count("toboggan") == seen.count("vllm") == 3
+    assert muse.os.environ["TOBOGGAN_API_KEY"] == "test-secret"
+    assert "test-secret" not in (paired[1] / "comparison.json").read_text()
+
+
 def test_require_verified_model_before_any_servers(paired, monkeypatch):
     monkeypatch.setattr(muse, "verify", lambda *args: 1)
     with pytest.raises(ValueError, match="K verification"):

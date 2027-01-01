@@ -196,6 +196,8 @@ def measure(model, work, round_count, concurrency, vllm):
     save(output, report)
     try:
         env = dict(os.environ, **_ENV)
+        # Both benchmark servers are loopback-only. Never hand a service secret to vLLM.
+        env.pop("TOBOGGAN_API_KEY", None)
         report["vllm_version"] = (
             subprocess.check_output([executable, "--version"], env=env, text=True, timeout=120)
             .strip()

@@ -221,10 +221,11 @@ def test_concurrent_completions_match_greedy_and_end_idle(server):
 
 
 @pytest.mark.parametrize("stream", [False, True])
-def test_timeout_or_stream_disconnect_releases_muse_cache(server, monkeypatch, stream):
+@pytest.mark.parametrize("api_key", [None, "test-secret"])
+def test_timeout_or_stream_disconnect_releases_muse_cache(server, monkeypatch, stream, api_key):
     # A real first step allocates the ring and page. Hold the engine there while
     # ASGI receives a disconnect (SSE) or the client deadline cancels its task.
-    app = build_app(server)
+    app = build_app(server, api_key=api_key)
     engine = server.engine.engine
     step = engine.step
     entered = threading.Event()
@@ -252,6 +253,8 @@ def test_timeout_or_stream_disconnect_releases_muse_cache(server, monkeypatch, s
             "query_string": b"",
             "headers": [(b"content-type", b"application/json")],
         }
+        if api_key:
+            scope["headers"].append((b"authorization", f"Bearer {api_key}".encode()))
         sent = False
         disconnect = asyncio.Event()
 

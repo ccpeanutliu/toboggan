@@ -8,6 +8,8 @@
 
 [Muse 單卡驗收、服務與效能對照](docs/muse-runbook.md) · [現行 Roadmap](docs/ROADMAP.md) · [M5 Muse 分階段計畫](docs/M5-MUSE.md) · [DeepSeek 研究交接](docs/ROADMAP.md#deepseek-從哪裡接回)
 
+[HTTP API 與服務金鑰](docs/server-auth.md) · 服務預設只聽 `127.0.0.1`。對外監聽前請設定 `TOBOGGAN_API_KEY`，跨機連線請使用 TLS。
+
 ## 目前進度
 
 M0（基準與缺口實測）的腳本已經寫完，並在 Mac 上用 tiny-config 模型與假 server 驗證過整條流程。操作者回報 A100 環境檢查通過。正式 Qwen 27B Golden、gap report 與 vLLM 基準待驗證，見[單卡說明](docs/hardware.md)。
