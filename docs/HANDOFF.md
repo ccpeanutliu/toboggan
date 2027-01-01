@@ -1,10 +1,12 @@
-# M5 · Muse Glimmer 1.5 30B 規劃
+# M5 · Muse Glimmer 1.5 30B
 
-2027-01-01，分支 `docs/m5-muse-roadmap`，基準 main `3075769`（已含 #22、#23）。owner 已核准[整份執行計畫](M5-MUSE.md)，含限期例外、階段內平行分工及每個 PR 獨立審查通過後合併。
+2027-01-01，分支 `feat/m5-muse-a`，基準 main `3068791`。[M5-Muse-A](devlog/2027-01-01-m5-muse-a.md) 已整合，重跑指令與實測數據見日誌。Mac 的讀本、原始報告及模型素材均不提交。工作目錄以遠端 main 合併結果為準。
 
-以規劃 PR 0 起步，記錄一次授權與微型 reference 例外，再按 M5-Muse-A 到 L 分階段交付。先同步最新 main 並確認原 DeepSeek 五檔未變。每階段在 Mac 主目錄留讀本與驗證結果，禁止提交本機素材。未決工作和判定標準見 [Roadmap](ROADMAP.md)、[調查紀錄](devlog/2027-01-01-m5-muse-plan.md)及[未決問題](open-questions.md)。
+新增 tools/muse_preflight.py、tools/muse_inputs.py 與 configs/muse.sha256。固定 Meta 4bc2b405 的 7 份設定與模板檔、12 個 BF16 分片摘要。預設逐片驗證內容、張量名稱、形狀及資料型別，明確指定 --metadata-only 才只核對描述與輸入。
 
-歷史 DeepSeek M5-A 的程式、設定、清單、測試和日誌已從原工作目錄原樣保留。原工作目錄與 WSL 的研究副本未改動。下方是獨立的 Qwen 驗收工作，不需要等它完成才規劃 Muse。
+B 要凍結 20 題並產生微型模型的參考答案。實體權重驗證留給目標機。
+
+依[核准計畫](M5-MUSE.md)執行，每個 PR 由未參與實作的 subagent 獨立審查後才可合併。正式 30B、A100、vLLM 仍待實測。[DeepSeek 研究](ROADMAP.md)保留。
 
 ## 既有 Qwen 單卡驗證
 
