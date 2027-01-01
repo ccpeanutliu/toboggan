@@ -111,6 +111,7 @@ class PagedCacheManager:
         else:
             self.prefix.release(reversed(seq.kv_blocks))
         seq.kv_blocks = []
+        seq.shared_until = 0
         if seq.state_slot is not None:
             self._free_slots.append(seq.state_slot)
             seq.state_slot = None
@@ -165,6 +166,8 @@ class PagedCacheManager:
         要交回 Scheduler 做 decode 時，必須剛好剩 1 個（MTP 回滾：拿掉被拒絕的 draft token，留下修正的那個）。
         """
         slot = self._slot(seq)
+        if h.num_tokens < seq.shared_until:
+            raise ValueError("cannot rewind into shared KV")
         if h.num_tokens > seq.num_computed:
             raise ValueError(
                 f"snapshot 在位置 {h.num_tokens}，但 sequence 的 KV 只算到 {seq.num_computed}；"
@@ -193,6 +196,7 @@ class PagedCacheView:
         self.cm = cm
         self.broken = False
         self._used = False
+        self._seqs = tuple(batch.seqs)
         self.starts = [s.num_computed for s in batch.seqs]
         self._slots = []
         self._blocks = []
@@ -221,6 +225,13 @@ class PagedCacheView:
         if self._used:
             raise RuntimeError("這個 view 已經用過了；每次 forward 要重新呼叫 CacheManager.view")
         start, idx = self.starts[i], self._index[i]
+        seq = self._seqs[i]
+        if self.cm.prefix is not None and (
+            start < seq.shared_until
+            or seq.state_slot != self._slots[i]
+            or seq.num_computed != start
+        ):
+            raise RuntimeError("stale view or attempted write into shared KV")
         end = start + k.shape[0]
         if end != idx.numel():
             raise ValueError(

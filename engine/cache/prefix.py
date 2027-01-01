@@ -121,6 +121,7 @@ class PrefixStore:
         blocks = tuple(seq.kv_blocks[:count])
         self._entries[key] = _Entry(blocks, state)
         self._extra.update(blocks)
+        seq.shared_until = n
         self.state_bytes += state.nbytes
         self.stats.saves += 1
         self.stats.save_seconds += perf_counter() - start
@@ -154,6 +155,7 @@ class PrefixStore:
         self._extra.update(entry.blocks)
         self.release(seq.kv_blocks[:count])
         seq.kv_blocks[:count] = entry.blocks
+        seq.shared_until = end
         self._entries.move_to_end(key)
         self.stats.hits += 1
         self.stats.reused_tokens += end

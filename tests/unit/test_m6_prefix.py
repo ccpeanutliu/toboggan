@@ -298,3 +298,25 @@ def test_repeated_reuse_eviction_and_cancellation():
     assert store.stats.hits == 50 and store.stats.evictions == 48
     store.clear()
     cm.check_idle()
+
+
+def test_publisher_and_borrower_cannot_rewind_after_index_eviction():
+    cm = Cache()
+    store = PrefixStore(cm, interval=4, max_entries=1)
+    ids = list(range(7))
+    a, b = (allocate(cm, ids) for _ in range(2))
+    checkpoint = cm.snapshot_state(a)
+    stale = cm.view(Batch.from_seqs([a], is_prefill=True))
+    write(cm, a, 4)
+    assert store.publish(a) and store.restore(b) == 4
+    store.clear()
+    with pytest.raises(RuntimeError, match="shared KV"):
+        x = torch.zeros(7, 1, 1)
+        stale.append_kv(0, 0, x, x)
+    for s in (a, b):
+        with pytest.raises(ValueError, match="shared KV"):
+            cm.restore_state(s, checkpoint)
+        write(cm, s, 7)
+        cm.free(s)
+        assert s.shared_until == 0
+    cm.check_idle()
