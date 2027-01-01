@@ -84,6 +84,19 @@ def muse_cache_spec(cfg, dtype: torch.dtype) -> MuseCacheSpec:
     )
 
 
+@dataclass(frozen=True, eq=False)
+class RingState:
+    """Private copy of valid physical rows, K layers then V layers. No global KV."""
+
+    num_tokens: int
+    rows: Tensor
+    _owner: object
+
+    @property
+    def nbytes(self) -> int:
+        return self.rows.nbytes
+
+
 class MuseCacheManager(PagedCacheManager):
     def __init__(
         self,
@@ -103,14 +116,69 @@ class MuseCacheManager(PagedCacheManager):
         self.local_v = {i: torch.zeros_like(k) for i, k in self.local_k.items()}
         # Per-slot layer cursors are replaced on free, invalidating outstanding views.
         self._ends: list[dict[int, int]] = [{} for _ in range(num_slots)]
+        self._committed = [0] * num_slots
+        self._ring_owner = object()  # Bind snapshots without retaining the entire pool.
 
     def free(self, seq: Sequence) -> None:
         if seq.state_slot is not None:
             self._ends[seq.state_slot] = {}
+            self._committed[seq.state_slot] = 0
         super().free(seq)
 
     def view(self, batch: Batch) -> "MuseCacheView":
         return MuseCacheView(self, batch)
+
+    def _prefix_slot(self, seq: Sequence, n: int) -> int:
+        slot = self._slot(seq)
+        if not 0 <= slot < self.num_slots or slot in self._free_slots:
+            raise ValueError("unallocated Muse ring")
+        if type(n) is not int or not 0 < n <= min(
+            seq.num_tokens, len(seq.kv_blocks) * self.block_size
+        ):
+            raise ValueError("invalid Muse prefix length or insufficient KV capacity")
+        return slot
+
+    @torch.no_grad()
+    def save_prefix_state(self, seq: Sequence) -> RingState:
+        """Snapshot only a completed forward at the scheduler's current position."""
+        n = seq.num_computed
+        slot = self._prefix_slot(seq, n)
+        if self._committed[slot] != n or any(
+            self._ends[slot].get(layer) != n for layer in self.spec.kv_layers
+        ):
+            raise RuntimeError("incomplete or inconsistent Muse prefix")
+        # Before the first wrap, the unused tail may still contain another request.
+        # After a wrap, keeping physical order preserves position % window.
+        count = min(n, self.spec.window)
+        pools = (*self.local_k.values(), *self.local_v.values())
+        rows = torch.stack([t[slot, :count] for t in pools])
+        return RingState(n, rows, self._ring_owner)
+
+    @torch.no_grad()
+    def load_prefix_state(self, seq: Sequence, state: RingState) -> None:
+        """Restore into a private slot. Caller supplies matching tokens and global pages."""
+        if not isinstance(state, RingState) or state._owner is not self._ring_owner:
+            raise ValueError("foreign Muse ring snapshot")
+        n = state.num_tokens
+        if n < seq.shared_until:
+            raise ValueError("cannot rewind into shared KV")
+        slot = self._prefix_slot(seq, n)
+        count = min(n, self.spec.window)
+        pools = (*self.local_k.values(), *self.local_v.values())
+        rows = state.rows
+        if (
+            rows.shape != (len(pools), count, self.spec.kv_heads, self.spec.head_dim)
+            or rows.dtype != self.spec.kv_dtype
+            or rows.device != pools[0].device
+        ):
+            raise ValueError("invalid Muse ring snapshot")
+        # Replacing the dict invalidates old views even for a same-position restore.
+        self._ends[slot] = {}
+        self._committed[slot] = 0
+        for pool, saved in zip(pools, rows.unbind(), strict=True):
+            pool[slot, :count].copy_(saved)
+        self._ends[slot] = dict.fromkeys(self.spec.kv_layers, n)
+        self._committed[slot] = seq.num_computed = n
 
     def snapshot_state(self, seq: Sequence, device=None) -> StateHandle:
         raise NotImplementedError("Muse rolling KV requires replay after preemption")
@@ -178,3 +246,5 @@ class MuseCacheView(PagedCacheView):
         ):
             raise RuntimeError("incomplete or stale Muse cache view")
         super().forward_done(num_new)
+        for slot, start, count in zip(self._slots, self.starts, num_new, strict=True):
+            self.cm._committed[slot] = start + count
