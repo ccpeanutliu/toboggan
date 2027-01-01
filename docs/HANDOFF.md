@@ -1,5 +1,11 @@
 # M5 · Muse Glimmer 1.5 30B
 
+## 共用服務補充
+
+2027-01-01，分支 `feat/server-bearer-auth`，基準 main `a2ee4cb`。服務改為預設只聽本機，設定 `TOBOGGAN_API_KEY` 後除健康探測外都需 Bearer 驗證。使用方式見[服務操作說明](server-auth.md)。本機 62 項針對性測試通過，範圍及重跑指令見[開發日誌](devlog/2027-01-01-server-api-key.md)。讀本與量測留在 Mac，沒有部署。下一步是在已分配的 A100 上做正式模型驗收，再測跨機代理和串流。
+
+## 模型驗證
+
 2027-01-01，分支 `docs/m5-muse-h-cuda`，基準 main `8e55274`。A–L 本機程式、測試與文件已合併。WSL2 連線恢復後，在獨立目錄核對離線包並完成 [H 的 GPU 補測](devlog/2027-01-01-m5-muse-h.md)。RTX 4070 SUPER 上微型 BF16 單跑與 Hugging Face 相符 20/20。並行 2、4、8 筆時，正反序各 18/18、長短交錯各 4/4，與同卡單跑一致。重跑指令見 H。原始量測、模型素材與互動讀本不提交。
 
 [M5-Muse-L](devlog/2027-01-01-m5-muse-l.md) 的比較工具先核對 K，再用同一張卡輪流啟動 Toboggan 和 vLLM，分別比較 Chatbot、RAG、Batch。下一步見[單卡操作說明](muse-runbook.md)。

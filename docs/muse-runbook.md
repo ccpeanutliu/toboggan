@@ -21,6 +21,8 @@
 
 ## 啟動
 
+下列本機檢查假設未設定金鑰。要接上游代理或在共用主機使用，請先讀[金鑰設定及帶認證的測試指令](server-auth.md)。設好 `TOBOGGAN_API_KEY` 後，除 `GET /health` 外所有請求都要帶 Bearer 標頭。
+
 ```bash
 .venv/bin/python -m engine.server --model /models/Muse-Glimmer-1.5-30B \
   --host 127.0.0.1 --port 8000 --served-model-name muse \

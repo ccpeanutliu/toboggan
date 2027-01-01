@@ -28,7 +28,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="python -m engine.server", description=__doc__.splitlines()[0])
     p.add_argument("--model", required=True, help="模型目錄（本機路徑；serving 不連 Hub）")
     p.add_argument("--served-model-name", nargs="+", default=None)
-    p.add_argument("--host", default=None, help="預設聽所有介面（和 vLLM 相同）")
+    p.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="預設 127.0.0.1。除了 127.0.0.1 和 ::1，都必須設定 TOBOGGAN_API_KEY",
+    )
     p.add_argument("--port", type=int, default=8000)
     p.add_argument("--max-model-len", type=_parse_len, default=None)
     p.add_argument("--tensor-parallel-size", "-tp", type=int, default=1)
@@ -207,6 +211,16 @@ def configure_muse(args, model_dir: Path, device: str, dtype, profile: str) -> b
 def main(argv: list[str] | None = None) -> None:
     argv = sys.argv[1:] if argv is None else argv
     args = parse_args(argv)
+    api_key = os.environ.get("TOBOGGAN_API_KEY")
+    if api_key is None and args.host not in ("127.0.0.1", "::1"):
+        raise SystemExit("Set TOBOGGAN_API_KEY before binding outside 127.0.0.1 or ::1")
+    if api_key is not None:
+        from engine.server.auth import key_digest
+
+        try:
+            key_digest(api_key)  # Reject bad configuration before loading weights.
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from None
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
     )
@@ -360,7 +374,14 @@ def main(argv: list[str] | None = None) -> None:
         AsyncEngine(engine, max_queued=args.max_num_queued_reqs),
         tok,
     )
-    uvicorn.run(build_app(server), host=args.host or "0.0.0.0", port=args.port, log_level="info")
+    uvicorn.run(
+        build_app(server, api_key=api_key),
+        host=args.host,
+        port=args.port,
+        log_level="info",
+        # Uvicorn access logs include the full query string, even for rejected requests.
+        access_log=api_key is None,
+    )
 
 
 if __name__ == "__main__":

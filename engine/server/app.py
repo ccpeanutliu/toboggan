@@ -23,6 +23,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from engine.frontend.muse import muse_chat_prompt
 from engine.server.async_engine import AsyncEngine, EngineDead, EngineOverloaded, RequestStream
+from engine.server.auth import BearerAuth, key_digest
 from engine.server.messages import normalize_messages
 from engine.server.metrics import CONTENT_TYPE, Metrics
 from engine.server.muse_parser import MuseOutputParser
@@ -304,7 +305,7 @@ def tool_call_json(call, index: int | None = None) -> dict:
     return {"index": index, **d} if index is not None else d
 
 
-def build_app(server: Server) -> FastAPI:
+def build_app(server: Server, *, api_key: str | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         server.engine.start(asyncio.get_running_loop())
@@ -314,6 +315,9 @@ def build_app(server: Server) -> FastAPI:
             server.engine.stop()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+    if api_key is not None:
+        app.add_middleware(BearerAuth, digest=key_digest(api_key))
 
     @app.exception_handler(APIError)
     async def _api_error(_req, exc: APIError):
