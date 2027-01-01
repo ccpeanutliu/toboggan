@@ -1,10 +1,10 @@
 # M5 · Muse Glimmer 1.5 30B
 
-2027-01-01，分支 `feat/m5-muse-e`，基準 main `9a05f95`。[M5-Muse-E](devlog/2027-01-01-m5-muse-e.md) 已整合，重跑指令與實測數據見日誌。Mac 的讀本、原始報告及模型素材均不提交。工作目錄以遠端 main 合併結果為準。
+2027-01-01，分支 `feat/m5-muse-f`，基準 main `632c452`。[M5-Muse-F](devlog/2027-01-01-m5-muse-f.md) 已整合，重跑指令與實測數據見日誌。Mac 的讀本、原始報告及模型素材均不提交。工作目錄以遠端 main 合併結果為準。
 
-engine/kernels/reference/muse_attention.py 按 256 個查詢切段，對齊共用的鍵和值。局部層只看含當前位置的最近 2,048 個位置，全域層保留所有前文。
+engine/cache/muse.py 讓局部層使用每筆請求專屬的環形空間，全域層沿用分頁配置，不需要 Qwen 的 GDN 狀態。
 
-F 要解決舊資料何時能安全覆寫，以及多位使用者如何共用記憶體。
+G 串起逐層運算，從讀入到停止逐個核對生成編號。
 
 依[核准計畫](M5-MUSE.md)執行，每個 PR 由未參與實作的 subagent 獨立審查後才可合併。正式 30B、A100、vLLM 仍待實測。[DeepSeek 研究](ROADMAP.md)保留。
 
