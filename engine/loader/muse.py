@@ -18,6 +18,9 @@ from transformers import (
     MuseGlimmerTextConfig,
 )
 
+# (video, image) placeholders in the pinned config and its tiny mapping.
+MUSE_MEDIA_IDS = {256: (254, 255), 202048: (200091, 200092)}
+
 _TEXT = "model.language_model."
 _VISION = ("model.vision_tower.", "model.vision_adapter.", "model.vision_projection.")
 _DTYPES = {torch.float32: "F32", torch.bfloat16: "BF16"}
@@ -61,6 +64,8 @@ def _config(path: Path) -> MuseGlimmerConfig:
         raise ValueError("expected a Muse Glimmer FP32 or BF16 configuration")
     config = MuseGlimmerConfig.from_dict(raw)
     cfg = config.text_config
+    if MUSE_MEDIA_IDS.get(cfg.vocab_size) != (raw.get("video_token_id"), raw.get("image_token_id")):
+        raise ValueError("unexpected Muse media token IDs")
     blocks = cfg.num_hidden_layers // 4
     if (
         cfg.num_hidden_layers not in (4, 52)
