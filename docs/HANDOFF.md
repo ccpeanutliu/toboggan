@@ -1,10 +1,10 @@
 # M5 · Muse Glimmer 1.5 30B
 
-2027-01-01，分支 `feat/m5-muse-h`，基準 main `98e8d99`。[M5-Muse-H](devlog/2027-01-01-m5-muse-h.md) 已整合，重跑指令與實測數據見日誌。Mac 的讀本、原始報告及模型素材均不提交。工作目錄以遠端 main 合併結果為準。
+2027-01-01，分支 `feat/m5-muse-i`，基準 main `bad767e`。[M5-Muse-I](devlog/2027-01-01-m5-muse-i.md) 已整合，重跑指令與實測數據見日誌。Mac 的讀本、原始報告及模型素材均不提交。工作目錄以遠端 main 合併結果為準。
 
-LLMEngine 依模型選用快取管理器，Qwen 維持原預設。tools/muse_batch.py 用固定題號逐筆加入工作，檢查同一步實際解碼的請求、輸出長度、編號與釋放結果。
+engine/frontend/muse.py 驗證純文字訊息、工具參數及對應結果。engine/server/muse_parser.py 按官方模板的收件人逐段解析，只有給使用者和公開說明的內容能進入正文。辨識工具呼叫但不執行。
 
-I 處理對話格式，分清公開回答、思考段落和工具參數。
+J 要把模板和解析器接上 HTTP 服務，驗證串流、錯誤回覆和中斷後清理。
 
 依[核准計畫](M5-MUSE.md)執行，每個 PR 由未參與實作的 subagent 獨立審查後才可合併。正式 30B、A100、vLLM 仍待實測。[DeepSeek 研究](ROADMAP.md)保留。
 
