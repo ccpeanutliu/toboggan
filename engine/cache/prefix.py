@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from time import perf_counter
 from typing import TYPE_CHECKING, Protocol
 
+import torch
+
 from engine.core.sequence import Sequence
 
 if TYPE_CHECKING:
@@ -161,3 +163,113 @@ class PrefixStore:
         self.stats.reused_tokens += end
         self.stats.restore_seconds += perf_counter() - start
         return end
+
+
+@dataclass(frozen=True)
+class _PromptState:
+    model_state: Snapshot
+    tail: tuple[torch.Tensor, ...]
+    hidden: torch.Tensor
+
+    @property
+    def num_tokens(self) -> int:
+        return self.model_state.num_tokens
+
+    @property
+    def nbytes(self) -> int:
+        return self.model_state.nbytes + self.hidden.nbytes + sum(t.nbytes for t in self.tail)
+
+
+class ExactPromptStore(PrefixStore):
+    """Reuse only an entire, identically scoped prefill. No change to its geometry.
+
+    The saved final hidden row supplies the original logits input. Only full
+    global KV pages are shared. Partial pages remain private for continuation.
+    """
+
+    def publish(self, seq: Sequence) -> bool:
+        # Never let a partial checkpoint enter this index.
+        return False
+
+    def _tail(self, seq: Sequence, n: int) -> tuple[torch.Tensor, ...]:
+        count, remainder = divmod(n, self.cm.block_size)
+        if not remainder:
+            return ()
+        block = seq.kv_blocks[count]
+        return tuple(pool[block, :remainder] for pool in (*self.cm.k.values(), *self.cm.v.values()))
+
+    @torch.no_grad()
+    def publish_prompt(self, seq: Sequence, hidden: torch.Tensor) -> bool:
+        n = len(seq.prompt_ids)
+        if n <= self.interval or seq.num_computed != n:
+            return False
+        key = self._key(seq, n)
+        if seq.state_slot is None or len(seq.kv_blocks) < self.cm.blocks_for(n):
+            raise ValueError("prompt requires allocated KV and state")
+        if (
+            not isinstance(hidden, torch.Tensor)
+            or hidden.ndim != 2
+            or hidden.shape[0] != 1
+            or not hidden.shape[1]
+        ):
+            raise ValueError("expected one final hidden row")
+        if key in self._entries:
+            self._entries.move_to_end(key)
+            return False
+        if len(self) >= self.max_entries:
+            self._evict()
+        start = perf_counter()
+        model_state = self.cm.save_prefix_state(seq)
+        if model_state.num_tokens != n:
+            raise ValueError("prompt state and KV cursor disagree")
+        snapshot = _PromptState(
+            model_state, tuple(t.clone() for t in self._tail(seq, n)), hidden.clone()
+        )
+        blocks = tuple(seq.kv_blocks[: n // self.cm.block_size])
+        self._entries[key] = _Entry(blocks, snapshot)
+        self._extra.update(blocks)
+        seq.shared_until = len(blocks) * self.cm.block_size
+        self.state_bytes += snapshot.nbytes
+        self.stats.saves += 1
+        self.stats.save_seconds += perf_counter() - start
+        return True
+
+    @torch.no_grad()
+    def restore_prompt(self, seq: Sequence) -> torch.Tensor | None:
+        n = len(seq.prompt_ids)
+        if (
+            seq.num_computed
+            or seq.shared_until
+            or seq.state_slot is None
+            or len(seq.kv_blocks) < self.cm.blocks_for(n)
+        ):
+            raise ValueError("restore requires a fresh, fully allocated request")
+        key = self._key(seq, n)
+        self.stats.lookups += 1
+        self.stats.queried_tokens += n
+        entry = self._entries.get(key)
+        if entry is None:
+            return None
+        start = perf_counter()
+        state = entry.state
+        if not isinstance(state, _PromptState) or state.num_tokens != n:
+            raise ValueError("invalid prompt snapshot")
+        hidden = state.hidden.clone()
+        self.cm.load_prefix_state(seq, state.model_state)
+        if seq.num_computed != n:
+            raise ValueError("invalid restored cursor")
+        for dst, src in zip(self._tail(seq, n), state.tail, strict=True):
+            dst.copy_(src)
+        count = len(entry.blocks)
+        self._extra.update(entry.blocks)
+        self.release(seq.kv_blocks[:count])
+        seq.kv_blocks[:count] = entry.blocks
+        seq.shared_until = count * self.cm.block_size
+        self._entries.move_to_end(key)
+        self.stats.hits += 1
+        self.stats.reused_tokens += n
+        self.stats.restore_seconds += perf_counter() - start
+        return hidden
+
+    def restore(self, seq: Sequence) -> int:
+        return 0 if self.restore_prompt(seq) is None else seq.num_computed
