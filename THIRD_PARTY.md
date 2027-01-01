@@ -29,3 +29,10 @@
   - `engine/server/output.py`：`vllm/v1/engine/detokenizer.py` 的 `get_decode_stream_seed`、`check_stop_strings`（照抄），以及 `BaseIncrementalDetokenizer` / `FastIncrementalDetokenizer` 的處理流程（只留本引擎用到的部分）
   - `engine/server/messages.py`：`vllm/renderers/chat_utils/chat_message.py` 的 `_postprocess_messages` 與 `parse_chat_message_content` 裡純文字的部分
   - `engine/server/parser.py`：`vllm/parser/qwen3.py` 的 `_PARAM_RE`、`_trim_wrapping_newlines`、參數轉 JSON 的方式與狀態轉移表。其餘（整個 parser 的流程）是依 vLLM 的行為另寫的，不是移植
+
+## Muse Glimmer 文字運算
+
+- 來源為 `transformers==5.27.0` 的 `src/transformers/models/muse_glimmer/modeling_muse_glimmer.py`，由 `modular_muse_glimmer.py` 產生。
+- Copyright 2026 the HuggingFace Team. All rights reserved.
+- [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0)
+- `engine/kernels/reference/muse.py` 沿用正規化、位置旋轉、注意力投影、閘門、前饋和輸出分數的運算順序。改用純文字權重表、單筆輸入與獨立的運算函式，省略訓練、視覺輸入與 HF 快取。
