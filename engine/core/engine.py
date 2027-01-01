@@ -12,6 +12,7 @@ from time import monotonic
 import torch
 
 from engine.cache.manager import PagedCacheManager
+from engine.cache.prefix import PrefixStore
 from engine.core.sampler import Sampler
 from engine.core.scheduler import Scheduler, SchedulerConfig
 from engine.core.sequence import Batch, SamplingParams, Sequence
@@ -30,6 +31,9 @@ class EngineConfig:
         None  # 預設用模型 config 的；server 會加上 tokenizer 的 eos
     )
 
+    prefix_entries: int = 0
+    prefix_interval: int = 256
+
     @property
     def slots(self) -> int:
         return self.scheduler.max_num_seqs if self.num_state_slots is None else self.num_state_slots
@@ -38,6 +42,28 @@ class EngineConfig:
 class LLMEngine:
     def __init__(self, model, config: EngineConfig):
         alignment = getattr(model, "prefill_alignment", 1)
+        if type(config.prefix_entries) is not int or config.prefix_entries < 0:
+            raise ValueError("prefix_entries must be a nonnegative integer")
+        if config.prefix_entries:
+            stride = config.prefix_interval
+            if (
+                type(stride) is not int
+                or stride <= 0
+                or stride > config.scheduler.max_num_batched_tokens
+                or stride % alignment
+                or config.block_size <= 0
+                or stride % config.block_size
+            ):
+                raise ValueError(
+                    "prefix_interval must fit the budget and align with model and block"
+                )
+            # Identical chunk boundaries on a miss and when resuming a saved prefix.
+            config = replace(
+                config,
+                scheduler=replace(
+                    config.scheduler, chunked_prefill=True, max_num_batched_tokens=stride
+                ),
+            )
         if config.scheduler.chunked_prefill and config.scheduler.max_num_batched_tokens % alignment:
             raise ValueError(
                 f"chunked prefill requires max_num_batched_tokens divisible by {alignment}"
@@ -52,6 +78,10 @@ class LLMEngine:
             num_slots=config.slots,
             device=model.device,
         )
+        if config.prefix_entries:
+            PrefixStore(
+                self.cache, interval=config.prefix_interval, max_entries=config.prefix_entries
+            )
         self.scheduler = Scheduler(
             config.scheduler,
             self.cache,
@@ -128,7 +158,16 @@ class LLMEngine:
             return []
         self.num_steps += 1
         try:
-            if batch.is_prefill and self.scheduler.config.chunked_prefill:
+            prefix = self.cache.prefix
+            if prefix is not None and batch.is_prefill:
+                for seq in batch.seqs:
+                    if seq.num_computed == 0 and not seq.output_ids:
+                        hit = prefix.restore(seq)
+                        if hit:
+                            # Only split prompts have a full checkpoint plus a tail.
+                            seq.prefix_hit_tokens = hit
+                            batch = self.scheduler.resume_prefill(seq)
+            if batch.is_prefill and self.scheduler.config.chunked_prefill and len(batch.seqs) == 1:
                 # A preempted sequence is restored in its original order. Decode
                 # previously generated tokens without sampling or dispatching them.
                 seq = batch.seqs[0]
@@ -147,7 +186,11 @@ class LLMEngine:
             else:
                 hidden = self.model.forward(batch, self.cache.view(batch))
             if batch.partial_prefill:
-                return self.scheduler.commit(batch, [[]])
+                result = self.scheduler.commit(batch, [[]])
+                seq = batch.seqs[0]
+                if prefix is not None and not seq.output_ids and not seq.finished:
+                    prefix.publish(seq)
+                return result
             logits = self.model.logits(hidden).float()
             tokens = self.sampler(logits, batch.seqs)
         except BaseException as exc:

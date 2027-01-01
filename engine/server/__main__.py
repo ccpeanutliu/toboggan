@@ -37,14 +37,23 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-model-len", type=_parse_len, default=None)
     p.add_argument("--tensor-parallel-size", "-tp", type=int, default=1)
     p.add_argument("--gpu-memory-utilization", type=float, default=0.92)  # vLLM cache.py:186
-    p.add_argument("--enable-prefix-caching", action=argparse.BooleanOptionalAction, default=None)
+    p.add_argument(
+        "--enable-prefix-caching",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="啟用後自動分段讀入前文。僅限單一信任範圍，整個服務實例共用，不能跨租戶",
+    )
+    p.add_argument("--prefix-entries", type=int, default=4, help="最多保留的前綴保存點數，預設 4")
+    p.add_argument(
+        "--prefix-interval", type=int, default=256, help="每隔多少 token 保存一次，預設 256"
+    )
     p.add_argument("--enable-auto-tool-choice", action="store_true")
     p.add_argument("--tool-call-parser", default=None)
     p.add_argument("--reasoning-parser", default="")
     p.add_argument("--speculative-config", "-sc", default=None)
     # 跑起來必需的 vLLM 同名 flag
     p.add_argument("--dtype", default="auto", choices=("auto", "bfloat16", "float32", "float16"))
-    p.add_argument("--enable-chunked-prefill", action=argparse.BooleanOptionalAction, default=False)
+    p.add_argument("--enable-chunked-prefill", action=argparse.BooleanOptionalAction, default=None)
     p.add_argument("--max-num-seqs", type=int, default=None)
     p.add_argument(
         "--max-num-batched-tokens",
@@ -106,10 +115,19 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     problems = []
     if args.tensor_parallel_size != 1:
         problems.append("--tensor-parallel-size 目前只支援 1")
+    if args.prefix_entries <= 0:
+        problems.append("--prefix-entries 必須大於 0")
+    if args.prefix_interval <= 0:
+        problems.append("--prefix-interval 必須大於 0")
     if args.enable_prefix_caching:
-        problems.append(
-            "--enable-prefix-caching 還沒實作（M6），請拿掉或改用 --no-enable-prefix-caching"
-        )
+        if args.enable_chunked_prefill is False:
+            problems.append("--enable-prefix-caching 不能搭配 --no-enable-chunked-prefill")
+        if args.block_size <= 0 or args.prefix_interval % args.block_size:
+            problems.append("--prefix-interval 必須是正整數 --block-size 的倍數")
+        if args.prefix_interval > args.max_num_batched_tokens:
+            problems.append("--prefix-interval 不能超過 --max-num-batched-tokens")
+    if args.enable_chunked_prefill is None:
+        args.enable_chunked_prefill = args.enable_prefix_caching
     if args.speculative_config:
         problems.append("--speculative-config 還沒實作（M6）")
     if args.reasoning_parser and args.reasoning_parser not in REASONING_PARSERS:
@@ -247,6 +265,8 @@ def main(argv: list[str] | None = None) -> None:
     }[args.dtype]
     log.info("載入 %s（%s、%s）", model_dir, device, dtype)
     profile = os.environ.get("TOBOGGAN_PROFILE", "default")
+    if args.enable_prefix_caching and profile != "default":
+        raise SystemExit("--enable-prefix-caching requires TOBOGGAN_PROFILE=default")
     muse = configure_muse(args, model_dir, device, dtype, profile)
     if muse:
         from engine.loader.muse import load_muse
@@ -267,7 +287,20 @@ def main(argv: list[str] | None = None) -> None:
 
     spec = model.cache_spec
     block_bytes = args.block_size * spec.kv_bytes_per_token
-    if args.num_gpu_blocks_override is not None:
+    entries = args.prefix_entries if args.enable_prefix_caching else 0
+    reserved = entries * spec.state_bytes_per_seq
+    if entries:
+        alignment = getattr(model, "prefill_alignment", 1)
+        if args.prefix_interval % alignment:
+            raise SystemExit(f"--prefix-interval 必須是模型 prefill_alignment {alignment} 的倍數")
+        log.warning(
+            "啟用前綴快取與分段 prefill，整個實例僅限單一信任範圍。"
+            "entries=%d interval=%d state_budget_bytes=%d",
+            entries,
+            args.prefix_interval,
+            reserved,
+        )
+    if args.num_gpu_blocks_override is not None and not entries:
         num_blocks = args.num_gpu_blocks_override
     elif device == "cuda":
         # vLLM 的語意：--gpu-memory-utilization 是這個 instance 自己的上限（佔整張卡的比例），
@@ -281,14 +314,18 @@ def main(argv: list[str] | None = None) -> None:
                 f"要求的 {requested / 2**30:.2f} GiB（其他 process 佔用了一部分），請調低這個值"
             )
         budget = requested - ours
-        budget -= args.max_num_seqs * spec.state_bytes_per_seq + CUDA_RESERVE_BYTES
+        budget -= args.max_num_seqs * spec.state_bytes_per_seq + CUDA_RESERVE_BYTES + reserved
         if not muse and model.decode_graphs is not None:
             # M4-F: 31.29 MiB of resident allocations, rounded up. Retain
             # CUDA_RESERVE_BYTES for activations and allocator overhead.
             budget -= 32 << 20
         num_blocks = int(budget // block_bytes)
     else:
-        num_blocks = int(CPU_KV_BYTES // block_bytes)
+        num_blocks = (CPU_KV_BYTES - reserved) // block_bytes
+    if entries and args.num_gpu_blocks_override is not None:
+        if args.num_gpu_blocks_override > num_blocks:
+            raise SystemExit("--num-gpu-blocks-override 超過預留前綴狀態後可用的 KV 容量")
+        num_blocks = args.num_gpu_blocks_override
     if muse:
         # A 1M-position checkpoint does not require allocating every remaining byte.
         blocks_per_seq = (args.max_model_len + args.block_size - 1) // args.block_size
@@ -345,6 +382,8 @@ def main(argv: list[str] | None = None) -> None:
         model,
         EngineConfig(
             num_kv_blocks=num_blocks,
+            prefix_entries=entries,
+            prefix_interval=args.prefix_interval,
             block_size=args.block_size,
             scheduler=SchedulerConfig(
                 max_num_seqs=args.max_num_seqs,

@@ -13,7 +13,7 @@ import asyncio
 import logging
 import threading
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from time import monotonic
 
 import torch
@@ -137,10 +137,18 @@ class AsyncEngine:
 
     def stats(self):
         """給 /metrics。數字由 engine thread 寫、這裡不加鎖讀，晚一步無妨。"""
+        from engine.cache.prefix import PrefixStats
         from engine.server.metrics import EngineStats
 
         cm = self.engine.cache
+        prefix = cm.prefix
+        # Read scalars only. The engine thread can publish or evict while we scrape.
         return EngineStats(
+            prefix=replace(prefix.stats) if prefix is not None else PrefixStats(),
+            prefix_entries=len(prefix) if prefix is not None else 0,
+            prefix_max_entries=prefix.max_entries if prefix is not None else 0,
+            prefix_interval=prefix.interval if prefix is not None else 0,
+            prefix_state_bytes=prefix.state_bytes if prefix is not None else 0,
             running=self.num_running(),
             waiting=self.num_waiting(),
             kv_usage=1.0 - cm.num_free_blocks / cm.num_blocks if cm.num_blocks else 0.0,

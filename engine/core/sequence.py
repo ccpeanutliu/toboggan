@@ -87,6 +87,7 @@ class Sequence:
     error: BaseException | None = None
     num_preemptions: int = 0
     generator: torch.Generator | None = None  # 有 seed 時由 engine 建立
+    prefix_hit_tokens: int = field(default=0, init=False)
     shared_until: int = field(default=0, init=False)  # immutable KV lower bound until free
     prefix_scope: str = "default"  # trusted engine caller, never from HTTP payload
 

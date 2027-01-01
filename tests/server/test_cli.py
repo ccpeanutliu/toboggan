@@ -45,7 +45,6 @@ def test_binary_suffix_rejects_decimals():
     [
         (["--model", "/m", "--enable-lora", "--max-loras=2"], "--enable-lora, --max-loras"),
         (["--model", "/m", "-tp", "2"], "--tensor-parallel-size"),
-        (["--model", "/m", "--enable-prefix-caching"], "--enable-prefix-caching"),
         (["--model", "/m", "--speculative-config", "{}"], "--speculative-config"),
         (["--model", "/m", "--tool-call-parser", "hermes"], "--tool-call-parser"),
         (["--model", "/m", "--enable-auto-tool-choice"], "--enable-auto-tool-choice"),
@@ -81,3 +80,77 @@ def test_invalid_key_fails_closed_even_locally(value, monkeypatch):
         main(["--model", "/nonexistent"])
     if value.strip():
         assert value not in str(exc.value)
+
+
+def test_prefix_is_opt_in_and_uses_chunked_prefill():
+    base = ["--model", "/m"]
+    args = parse_args(base)
+    assert not args.enable_prefix_caching and not args.enable_chunked_prefill
+    assert (args.prefix_entries, args.prefix_interval) == (4, 256)
+    enabled = parse_args(base + ["--enable-prefix-caching"])
+    assert enabled.enable_prefix_caching and enabled.enable_chunked_prefill
+    disabled = parse_args(base + ["--no-enable-prefix-caching", "--enable-chunked-prefill"])
+    assert not disabled.enable_prefix_caching and disabled.enable_chunked_prefill
+
+
+@pytest.mark.parametrize(
+    "flags,expected",
+    [
+        (["--no-enable-chunked-prefill"], "--no-enable-chunked-prefill"),
+        (["--prefix-entries", "0"], "--prefix-entries"),
+        (["--prefix-interval", "-1"], "--prefix-interval"),
+        (["--block-size", "0"], "--block-size"),
+        (["--block-size", "3"], "--block-size"),
+        (["--max-num-batched-tokens", "128"], "--max-num-batched-tokens"),
+    ],
+)
+def test_invalid_prefix_config(flags, expected, capsys):
+    with pytest.raises(SystemExit):
+        parse_args(["--model", "/m", "--enable-prefix-caching", *flags])
+    assert expected in capsys.readouterr().err
+
+
+def test_prefix_rejects_non_default_profile(monkeypatch):
+    from engine.server.__main__ import main
+
+    monkeypatch.delenv("TOBOGGAN_API_KEY", raising=False)
+    monkeypatch.setenv("TOBOGGAN_PROFILE", "graphs")
+    with pytest.raises(SystemExit, match="TOBOGGAN_PROFILE=default"):
+        main(["--model", "/nonexistent", "--enable-prefix-caching"])
+
+
+def test_prefix_reserves_budget_before_override_and_checks_alignment(
+    monkeypatch, tiny_qwen3_8, tiny_model
+):
+    import torch
+    import uvicorn
+
+    from engine.server import __main__ as cli
+
+    monkeypatch.delenv("TOBOGGAN_API_KEY", raising=False)
+    monkeypatch.delenv("TOBOGGAN_PROFILE", raising=False)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    spec = tiny_model.cache_spec
+    # Exactly 8 blocks after reserving the maximum of two state checkpoints.
+    budget = 2 * spec.state_bytes_per_seq + 8 * 16 * spec.kv_bytes_per_token
+    monkeypatch.setattr(cli, "CPU_KV_BYTES", budget)
+    monkeypatch.setattr(cli, "load_serving_model", lambda *args: (tiny_model, None))
+    monkeypatch.setattr(
+        uvicorn, "run", lambda *args, **kwargs: pytest.fail("must not start serving")
+    )
+    base = [
+        "--model",
+        str(tiny_qwen3_8),
+        "--enable-prefix-caching",
+        "--prefix-entries",
+        "2",
+        "--prefix-interval",
+        "16",
+        "--max-model-len",
+        "64",
+    ]
+    with pytest.raises(SystemExit, match="--num-gpu-blocks-override"):
+        cli.main([*base, "--num-gpu-blocks-override", "9"])
+    monkeypatch.setattr(type(tiny_model), "prefill_alignment", property(lambda self: 32))
+    with pytest.raises(SystemExit, match="prefill_alignment"):
+        cli.main(base)

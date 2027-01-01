@@ -186,6 +186,11 @@ class Scheduler:
         """running 的 seq 下一次 decode（寫位置 num_tokens - 1）還要幾個 block。"""
         return max(0, self.cache.blocks_for(seq.num_tokens) - len(seq.kv_blocks))
 
+    def resume_prefill(self, seq: Sequence) -> Batch:
+        if self._partial is not seq or not 0 < seq.num_computed < len(seq.prompt_ids):
+            raise RuntimeError("invalid resumed prefill")
+        return self._chunk(seq)
+
     def _chunk(self, seq: Sequence) -> Batch:
         # Use the same cursor and KV/state slot as normal prefill. Rebuilding
         # existing output tokens must preserve their original decode boundaries.
@@ -216,6 +221,10 @@ class Scheduler:
             if picked and (split or tokens + n > cfg.max_num_batched_tokens):
                 break
             need = cache.blocks_for(seq.num_tokens + 1) - len(seq.kv_blocks)
+            if cache.prefix is not None and cache.num_free_slots and need > budget:
+                before = cache.num_free_blocks
+                cache.prefix.make_room(before + need - budget)
+                budget += cache.num_free_blocks - before
             if cache.num_free_slots == 0 or need > budget:
                 break
             cache.allocate(seq, n)
@@ -242,6 +251,8 @@ class Scheduler:
             if seq is self._partial:
                 i += 1
                 continue
+            if self.cache.prefix is not None and not self.cache.can_admit(seq, 1):
+                self.cache.prefix.make_room(self.cache.blocks_needed(seq, 1))
             while not self.cache.can_admit(seq, 1):
                 victim = self.running[-1]
                 self._preempt(victim)
