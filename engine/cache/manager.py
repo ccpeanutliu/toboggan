@@ -16,6 +16,7 @@ from dataclasses import dataclass
 
 import torch
 
+from engine.cache.prefix import PrefixStore
 from engine.cache.spec import CacheSpec
 from engine.cache.view import CacheFullError, GdnState
 from engine.core.sequence import Batch, Sequence
@@ -45,6 +46,7 @@ class PagedCacheManager:
     ):
         if num_blocks < 1 or block_size < 1 or num_slots < 1:
             raise ValueError("num_blocks、block_size、num_slots 都必須 >= 1")
+        self.prefix: PrefixStore | None = None
         self.spec = spec
         self.num_blocks = num_blocks
         self.block_size = block_size
@@ -104,7 +106,10 @@ class PagedCacheManager:
 
     def free(self, seq: Sequence) -> None:
         """歸還 seq 的 block 與 slot。重複呼叫沒有作用。"""
-        self._free_blocks.extend(reversed(seq.kv_blocks))
+        if self.prefix is None:
+            self._free_blocks.extend(reversed(seq.kv_blocks))
+        else:
+            self.prefix.release(reversed(seq.kv_blocks))
         seq.kv_blocks = []
         if seq.state_slot is not None:
             self._free_slots.append(seq.state_slot)
@@ -130,6 +135,12 @@ class PagedCacheManager:
         return PagedCacheView(self, batch)
 
     # ---- state 的 snapshot 與 restore ----
+
+    def save_prefix_state(self, seq: Sequence):
+        raise NotImplementedError("cache does not support sharing this state")
+
+    def load_prefix_state(self, seq: Sequence, state) -> None:
+        raise NotImplementedError("cache does not support sharing this state")
 
     def snapshot_state(
         self, seq: Sequence, device: torch.device | str | None = None

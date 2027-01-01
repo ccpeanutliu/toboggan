@@ -87,6 +87,7 @@ class Sequence:
     error: BaseException | None = None
     num_preemptions: int = 0
     generator: torch.Generator | None = None  # 有 seed 時由 engine 建立
+    prefix_scope: str = "default"  # trusted engine caller, never from HTTP payload
 
     def __post_init__(self) -> None:
         self.prompt_ids = list(self.prompt_ids)
