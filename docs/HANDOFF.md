@@ -1,10 +1,10 @@
 # M5 · Muse Glimmer 1.5 30B
 
-2027-01-01，分支 `feat/m5-muse-k`，基準 main `eefec6e`。[M5-Muse-K](devlog/2027-01-01-m5-muse-k.md) 已整合，重跑指令與實測數據見日誌。Mac 的讀本、原始報告及模型素材均不提交。工作目錄以遠端 main 合併結果為準。
+2027-01-01，分支 `feat/m5-muse-l`，基準 main `978dbea`。[M5-Muse-L](devlog/2027-01-01-m5-muse-l.md) 已整合，重跑指令與實測數據見日誌。Mac 的讀本、原始報告及模型素材均不提交。工作目錄以遠端 main 合併結果為準。
 
-新增 tools.verify_muse，依[單卡說明](../muse-runbook.md)檢查裝置與實體權重，再分程序執行 HF、引擎、混批與 HTTP。每個階段有報告、退出碼、耗時與顯存紀錄。
+tools/bench/muse.py 先核對 K，再以同一張卡輪流啟動 Toboggan 和 vLLM。muse_replay.py 重播 Chatbot、RAG、Batch 固定排程，muse_compare.py 逐筆驗證後分場景比較。[操作說明](../muse-runbook.md)列出參數、重跑與判讀方式。
 
-L 要固定三種可重播的流量，交替量測兩套服務。公司 A100 需由獲授權的操作者執行，正式數值和效能仍待測。
+已交付 A–L 的本機程式、測試與文件。WSL 的 Tailscale SSH 需重新驗證，未補跑 4070 SUPER。正式 30B 需要 K 驗收與同卡成對重播，缺少可用 A100 及獲准的 vLLM 環境，不能確認可替換或切換流量。
 
 依[核准計畫](M5-MUSE.md)執行，每個 PR 由未參與實作的 subagent 獨立審查後才可合併。正式 30B、A100、vLLM 仍待實測。[DeepSeek 研究](ROADMAP.md)保留。
 

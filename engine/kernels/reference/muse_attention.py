@@ -31,24 +31,33 @@ def _block(
     keys: Tensor,
     values: Tensor,
     first: int,
-    key_positions: Tensor,
+    key_positions: Tensor | None,
     window: int | None,
 ) -> Tensor:
     # Shift both position axes by the start of the supplied KV span. No absolute
     # position is needed here: RoPE was already applied before caching.
-    positions = torch.arange(first, first + len(queries), device=queries.device)[:, None]
-    allowed = key_positions <= positions
-    if window is not None:
-        allowed &= key_positions > positions - window
     scores = (
         torch.matmul(queries.transpose(0, 1), keys.transpose(-2, -1)) * queries.shape[-1] ** -0.5
     )
-    scores.masked_fill_(~allowed, torch.finfo(scores.dtype).min)
+    if key_positions is not None:
+        positions = torch.arange(first, first + len(queries), device=queries.device)[:, None]
+        allowed = key_positions <= positions
+        if window is not None:
+            allowed &= key_positions > positions - window
+        scores.masked_fill_(~allowed, torch.finfo(scores.dtype).min)
     probs = torch.softmax(scores, dim=-1, dtype=torch.float32).to(queries.dtype)
     return torch.matmul(probs, values).transpose(0, 1)
 
 
-def muse_attention(q: Tensor, k: Tensor, v: Tensor, *, start: int, window: int | None) -> Tensor:
+def muse_attention(
+    q: Tensor,
+    k: Tensor,
+    v: Tensor,
+    *,
+    start: int,
+    window: int | None,
+    skip_visible_mask: bool = False,
+) -> Tensor:
     """Return [T, H, D] attention for queries at absolute positions start..start+T-1.
 
     K and V are [S, KV, D] in position order, ending at the last query.
@@ -82,6 +91,10 @@ def muse_attention(q: Tensor, k: Tensor, v: Tensor, *, start: int, window: int |
 
     groups = q.shape[1] // k.shape[1]
     keys, values = (x.transpose(0, 1).repeat_interleave(groups, dim=0) for x in (k, v))
+    # Exactly one query sees the entire supplied span only when all keys
+    # are within its window. A contiguous cache may still contain older keys.
+    if skip_visible_mask and len(q) == 1 and (window is None or len(k) <= window):
+        return _block(q, keys, values, history, None, window).contiguous()
     key_positions = torch.arange(len(k), device=q.device)
     out = torch.empty_like(q, memory_format=torch.contiguous_format)
     for offset in range(0, len(q), _QUERY_BLOCK):

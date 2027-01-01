@@ -6,7 +6,7 @@
 
 換機或開新對話時，先讀 [AGENTS.md](AGENTS.md)、[現行目標](docs/CONTEXT.md)和[本輪交接](docs/HANDOFF.md)。[原始計畫](docs/PLAN.md)保留早期設計，後續調整見[決策紀錄](docs/decisions/README.md)。
 
-[現行 Roadmap](docs/ROADMAP.md) · [M5 Muse 分階段計畫](docs/M5-MUSE.md) · [DeepSeek 研究交接](docs/ROADMAP.md#deepseek-從哪裡接回)
+[Muse 單卡驗收、服務與效能對照](docs/muse-runbook.md) · [現行 Roadmap](docs/ROADMAP.md) · [M5 Muse 分階段計畫](docs/M5-MUSE.md) · [DeepSeek 研究交接](docs/ROADMAP.md#deepseek-從哪裡接回)
 
 ## 目前進度
 
