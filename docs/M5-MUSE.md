@@ -2,6 +2,26 @@
 
 **2027-01-01 · owner 已核准整案與分工方式。** [Roadmap](ROADMAP.md) · [決策 0002](decisions/0002-muse-before-deepseek.md) · [調查紀錄](devlog/2027-01-01-m5-muse-plan.md)
 
+## 交付紀錄
+
+本機程式與微型驗證已完成。[單卡操作說明](muse-runbook.md)包含一鍵驗收和同卡對照。正式 30B、A100、vLLM 及上線驗收仍待實測。本表數字取自各階段連結的日誌。
+
+| 階段 | PR | 結果 |
+| --- | --- | --- |
+| [規劃](devlog/2027-01-01-m5-muse-plan.md) | [#24](https://github.com/ccpeanutliu/toboggan/pull/24) | 變更模型順序，保留 DeepSeek 五檔與三份可重現報告 |
+| [A](devlog/2027-01-01-m5-muse-a.md) | [#25](https://github.com/ccpeanutliu/toboggan/pull/25) | 官方分詞器、1,436 個張量名稱和 12 片索引 |
+| [B](devlog/2027-01-01-m5-muse-b.md) | [#26](https://github.com/ccpeanutliu/toboggan/pull/26) | 微型 HF 20 題參考與可重現指紋 |
+| [C](devlog/2027-01-01-m5-muse-c.md) | [#27](https://github.com/ccpeanutliu/toboggan/pull/27) | 微型實載 51 個文字張量，略過 25 個視覺張量 |
+| [D](devlog/2027-01-01-m5-muse-d.md) | [#28](https://github.com/ccpeanutliu/toboggan/pull/28) | FP32、BF16 層內運算逐值對照 |
+| [E](devlog/2027-01-01-m5-muse-e.md) | [#29](https://github.com/ccpeanutliu/toboggan/pull/29) | 跨過 2,048 視窗及分段讀入邊界 |
+| [F](devlog/2027-01-01-m5-muse-f.md) | [#30](https://github.com/ccpeanutliu/toboggan/pull/30) | 局部環形與全域分頁，8,192 個位置試算 182 MiB |
+| [G](devlog/2027-01-01-m5-muse-g.md) | [#31](https://github.com/ccpeanutliu/toboggan/pull/31) | 修正保留編號後，微型單跑 20/20 |
+| [H](devlog/2027-01-01-m5-muse-h.md) | [#32](https://github.com/ccpeanutliu/toboggan/pull/32) | 微型 2、4、8 筆並行，正反序均 18/18 |
+| [I](devlog/2027-01-01-m5-muse-i.md) | [#33](https://github.com/ccpeanutliu/toboggan/pull/33) | 12 組官方對話輸入對照、工具回填與私人段落隔離 |
+| [J](devlog/2027-01-01-m5-muse-j.md) | [#34](https://github.com/ccpeanutliu/toboggan/pull/34) | 聊天與補全 HTTP、串流、逾時與斷線回收 |
+| [K](devlog/2027-01-01-m5-muse-k.md) | [#35](https://github.com/ccpeanutliu/toboggan/pull/35) | 單卡驗收工具與續跑，微型 BF16 CPU 20/20 |
+| [L](devlog/2027-01-01-m5-muse-l.md) | [#36](https://github.com/ccpeanutliu/toboggan/pull/36) | 三類固定流量與比較工具，實測限微型 CPU 運算 |
+
 ## 要交付什麼
 
 使用者送出一句話，服務能按 Muse 的規則理解對話、逐步回答、正確串流工具呼叫。多人一起使用或有人取消時，其他人的回答不能被改變。最後能用同一批請求，查出何時值得替換現有引擎。

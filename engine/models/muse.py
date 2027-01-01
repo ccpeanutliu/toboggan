@@ -37,7 +37,8 @@ class MuseForCausalLM:
     request_local = True
     prefill_alignment = 1
 
-    def __init__(self, weights: MuseWeights):
+    def __init__(self, weights: MuseWeights, *, skip_visible_mask: bool = False):
+        self.skip_visible_mask = skip_visible_mask
         self.cfg = copy(weights.cfg)
         # generation_config.json at Meta 4bc2b405 and its frozen tiny mapping.
         # EOS and end-of-turn stop generation. End-of-message alone does not.
@@ -115,7 +116,14 @@ class MuseForCausalLM:
                     q, k, v = self.ops.qkv(layer, x, batch.positions[a:b])
                     k, v = cache.append_kv(layer, i, k, v)
                     window = self.cfg.sliding_window if kind == "sliding_attention" else None
-                    context = muse_attention(q, k, v, start=cache.starts[i], window=window)
+                    context = muse_attention(
+                        q,
+                        k,
+                        v,
+                        start=cache.starts[i],
+                        window=window,
+                        skip_visible_mask=self.skip_visible_mask,
+                    )
                     x = self.ops.finish(layer, x, context)
                     if capture is not None:
                         capture[f"layer.{layer}"] = x
