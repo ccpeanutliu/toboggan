@@ -1,6 +1,8 @@
 # 狀態
 
-最後更新：2026-12-31
+最後更新：2027-01-01
+
+[現行 Roadmap](ROADMAP.md) · [M5-Muse-A 至 L 的工作與驗收條件](M5-MUSE.md)。已核准分階段實作及獨立審查後合併。
 
 新增[單機 CUDA 環境檢查](devlog/2026-12-31-gpu-check.md)，在載入權重前核對套件和 BF16 運算。A100 80 GB 環境檢查由操作者回報通過。[單卡 BF16 驗證工具](devlog/2026-12-31-verify-a100.md)已串起單題、20 題逐層與 18 題混批比對。27B 實際結果待驗證。
 
@@ -14,10 +16,12 @@
 | M3 OpenAI-compatible server | 進行中（Mac 上的實作與測試完成） | 驗收的兩項（fixture 比對、gateway 整合測試）要等 GPU 環境的 fixture 與 owner 的回答 |
 | M3.5 驗收可信度與架構修正 | 本機開發與回歸已完成 | [A～E 收尾核對](#m35-本機開發收尾) 與 [E2l 實測](devlog/2026-12-26-m35e2l.md) |
 | M4 效能 | 本機開發與對照已完成，正式驗收未完成 | [M4-A 融合 RMSNorm 實測](devlog/2026-12-27-m4a-rmsnorm.md)、[M4-B 混批診斷](devlog/2026-12-27-m4b-batch-drift.md)、[M4-C 正確性與成本](devlog/2026-12-27-m4c-request-local.md)、[M4-D 解碼重播](devlog/2026-12-27-m4d-decode-graphs.md)、[M4-E 動態流量](devlog/2026-12-27-m4e-dynamic-graphs.md)、[M4-F 共用暫存](devlog/2026-12-27-m4f-graph-budget.md)、[M4-G 流量與長度](devlog/2026-12-29-m4g-graph-sweep.md)、[M4-H 冷啟動](devlog/2026-12-29-m4h-graph-startup.md)、[M4-I](devlog/2026-12-29-m4i-chunked-prefill.md)、[M4-J](devlog/2026-12-29-m4j-serving-kernels.md)、[M4-K](devlog/2026-12-30-m4k-paired-http.md) |
-| M5 DeepSeek-V4.1-Flash-1214 | 未開始 | 先驗純文字路徑、量化與記憶體需求，待更新 M0 清單 |
+| M5 Muse Glimmer 1.5 30B | 規劃已核准 | [調查與排程](devlog/2027-01-01-m5-muse-plan.md)。僅核對設定與索引，尚未載入權重或實作 Muse |
 | M6 Prefix caching 與 MTP | 未開始 | |
-| M7 Prod hardening | 未開始 | |
-| M8 選配與演練 | 未開始 | |
+| M7 量化、多卡、MoE | 後續提議 | 範圍另定 |
+| M8 DeepSeek-V4.1-Flash-1214 | 後移，編號暫定 | [原 M5-A](devlog/2026-12-30-m5a-deepseek-preflight.md) 純文字輸入 4/4，完整權重、推論與 GPU 未驗證 |
+| 上線穩定性與回退 | 未完成 | 保留原 M7 要求，仍為服務替換前置條件 |
+| 選配與接入演練 | 未開始 | 原 M8 工作繼續保留 |
 
 ## M1
 

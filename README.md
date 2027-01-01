@@ -2,13 +2,15 @@
 
 名字取自企鵝把肚子貼在冰上滑行（tobogganing），比用腳走快得多。
 
-只支援指定模型的 LLM inference engine。優先開發 Qwen3.8-27B，下一個目標為 DeepSeek-V4.1-Flash-1214 的純文字推論。目標硬體是 A100、H100、H200。對外行為與 vLLM 相容，達標後在這些模型上取代 vLLM。
+只支援指定模型的 LLM inference engine。優先開發 Qwen3.8-27B，第二個模型為 Meta Muse Glimmer 1.5 30B，先做純文字推論。DeepSeek 後移並保留研究。目標硬體是 A100、H100、H200。對外行為與 vLLM 相容，達標後在這些模型上取代 vLLM。
 
 換機或開新對話時，先讀 [AGENTS.md](AGENTS.md)、[現行目標](docs/CONTEXT.md)和[本輪交接](docs/HANDOFF.md)。[原始計畫](docs/PLAN.md)保留早期設計，後續調整見[決策紀錄](docs/decisions/README.md)。
 
+[現行 Roadmap](docs/ROADMAP.md) · [M5 Muse 分階段計畫](docs/M5-MUSE.md) · [DeepSeek 研究交接](docs/ROADMAP.md#deepseek-從哪裡接回)
+
 ## 目前進度
 
-M0（基準與缺口實測）的腳本已經寫完，並在 Mac 上用 tiny-config 模型與假 server 驗證過整條流程。**還沒有在任何 GPU 上執行過**，所以 gap report、baseline 數字、真實權重的 golden 都還不存在。
+M0（基準與缺口實測）的腳本已經寫完，並在 Mac 上用 tiny-config 模型與假 server 驗證過整條流程。操作者回報 A100 環境檢查通過。正式 Qwen 27B Golden、gap report 與 vLLM 基準待驗證，見[單卡說明](docs/hardware.md)。
 
 M1（單一 sequence 的正確 forward）依 owner 的決定先對替身模型 Qwen3.5-0.8B 開發：它和 Qwen3.8-27B 同架構，可以在 Mac 的 CPU 上產生真實權重的 golden。engine 的 reference 實作在 `engine/`，逐層比對工具是 `tools/layerdiff`。M2（engine loop：Scheduler、paged KV 與 GDN state 雙 cache、Sampler）的邏輯與不變性已在 CPU 上驗證。M3 的 OpenAI 相容 server 在 `engine/server/`，以 `python -m engine.server --model <目錄> --max-model-len 8k` 啟動，flag 名稱照 `vllm serve`。各 milestone 的狀態見 [docs/status.md](docs/status.md)。
 

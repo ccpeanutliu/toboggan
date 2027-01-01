@@ -1,0 +1,11 @@
+# python -m tools.deepseek_preflight --config configs/m5.deepseek.toml
+# 只清點本機資料。完整分片另外加 --verify-weights，沒有設定服務或 golden 工作。
+[run]
+gpu_label = "offline-inventory"
+work_dir = "work/m5a"
+
+[models.deepseek_v41_flash_1214]
+path = "work/m5a"
+served_name = "deepseek-ai/DeepSeek-V4.1-Flash-1214"
+revision = "8108c1f477ea07125394e8be834696f6f9b13cfe"
+expected_sha256_file = "configs/m5.deepseek.sha256"

@@ -2,7 +2,7 @@
 
 規則：reference 裡找不到答案的細節記在這裡，不要猜（[AGENTS.md](../AGENTS.md) 第 5 條）。查到答案後移到「已查證」，並寫下來源。
 
-最後更新：2026-12-17
+最後更新：2027-01-01
 
 ## 已查證
 
@@ -15,8 +15,8 @@
 | Qwen3.8-27B 的 `model_type` | 頂層是 `qwen3_5`，`text_config` 是 `qwen3_5_text`。`architectures` 是 `Qwen3_5ForConditionalGeneration` | Hugging Face `Qwen/Qwen3.8-27B` 的 `config.json` |
 | Qwen3.8-27B 的 MTP 層數 | `mtp_num_hidden_layers: 1` | 同上 |
 | Qwen4 有沒有 Position Learning Enhancement | 沒有這個東西。config 裡的 `ple_*` 是 Per-Layer Embedding，也就是 n-gram embedding 本身。`ple_layer_ids: [2]` 是從 1 開始數的層號 | transformers `models/qwen4_moe/configuration_qwen4_moe.py` 的 docstring |
-| N-gram embedding 的 hash 方式 | 實作在 `Qwen4MoeTextNGramEmbedding`：每個 head 的詞表大小是 `ngram_vocab_size_base` 之後的質數，乘數由 `_splitmix64` 從 `seed` 推出來。head 數是 `(ngram_size − 1) × heads_per_ngram` = 16，每個 head 的維度是 `ple_embed_dim ÷ 16` = 128。細節 M5 再移植 | transformers `models/qwen4_moe/modeling_qwen4_moe.py` |
-| Layer 2 的 gated projection 與 convolution | 實作在 `Qwen4MoeTextPLELayer`，有一個 dilated depthwise convolution，kernel 大小是 `ple_conv_kernel_size` = 4。細節 M5 再移植 | 同上 |
+| N-gram embedding 的 hash 方式 | 實作在 `Qwen4MoeTextNGramEmbedding`：每個 head 的詞表大小是 `ngram_vocab_size_base` 之後的質數，乘數由 `_splitmix64` 從 `seed` 推出來。head 數是 `(ngram_size − 1) × heads_per_ngram` = 16，每個 head 的維度是 `ple_embed_dim ÷ 16` = 128。Qwen4 暫緩，保留研究 | transformers `models/qwen4_moe/modeling_qwen4_moe.py` |
+| Layer 2 的 gated projection 與 convolution | 實作在 `Qwen4MoeTextPLELayer`，有一個 dilated depthwise convolution，kernel 大小是 `ple_conv_kernel_size` = 4。Qwen4 暫緩，保留研究 | 同上 |
 
 還沒查的兩項留在下面的「未決」。
 
@@ -49,10 +49,17 @@
 
 ## 未決
 
+### 2027-01-01 · [M5 Muse](M5-MUSE.md)
+
+- A–B 先核對固定模板、控制片段、思考強度、工具格式與停止規則。無視覺輸入時的完整 HF 路徑與只載入文字權重的輸出是否逐層一致？空模型與索引同名不能回答此問題。
+- E–H 核對局部視窗邊界、實際位置編號、跨頁讀取與回收。資料被截斷後能否在搶占恢復與分段讀入時保持輸出一致？
+- K–L 確認目標機上能否取得固定的 BF16 權重、可用的離線 vLLM 版本和等價服務設定。最大安全並行度、延遲、吞吐與目標差距都待測。
+- [DeepSeek 歷史研究](devlog/2026-12-30-m5a-deepseek-preflight.md)已固定 revision、清單與模板對照。補齊編號 1 和 2 的差異需用真實混批與遮罩驗證。尚缺完整分片核對、正式生成 reference、量化及分卡驗證，恢復此模型時接續。
+
 ### 2026-12-17 架構審查
 
 - Chatbot、RAG、Batch 的流量與驗收分位數、SLO 和批次期限尚待確認。正式效能至少追平 vLLM，SGLang 作為研究對照。
-- DeepSeek-V4.1-Flash-1214 的官方文字 reference、完整權重 revision、各 GPU 支援的量化與並行配置尚待確認。[本輪查證](audit/AUDIT.md)只確認了模型 config。
+- DeepSeek 的模型設定已在[初次審查](audit/AUDIT.md)查過。後續進度與剩餘問題移到上方的研究交接。
 - 目前 Qwen4 暫緩，舊有 Qwen4 問題留作歷史紀錄。確認 M0 使用的 Qwen3.8 專用設定、vLLM 映像 digest、正式機可執行條件及報告交接方式。
 
 ### 需要 owner 回答
@@ -93,7 +100,7 @@
 
 - [ ] **WSL 的 BF16 批次一致性。** RTX 4070 SUPER 的 0.8B BF16 跑到 64 個 token 時，原版與融合版各 14/18 題單筆和混批相同，兩版未通過 M2 這一項。兩版首個分歧的題目與位置相同，從 1 起算為 `raw_code` 第 10、`chat_system` 第 56、`chat_zh` 第 18、`chat_code` 第 55 個 token。這項報告只記錄每題首次分歧，沒有比較兩版的完整序列。 額外的合成案例在第二步出現同分。[M4-B](devlog/2026-12-27-m4b-batch-drift.md) 已定位到批次大小影響的投影與正規化數值差異。[M4-C](devlog/2026-12-27-m4c-request-local.md) 逐請求投影和正規化可達 18/18，該輪混批耗時增加約 89%。[M4-D](devlog/2026-12-27-m4d-decode-graphs.md) 透過 CUDA Graph 重播固定形狀的 GDN 解碼工作，維持 18/18 並降低耗時。[M4-E](devlog/2026-12-27-m4e-dynamic-graphs.md) 已測本機 HTTP 串流和含取消的動態請求，並修正搶占恢復時的分歧。[M4-F](devlog/2026-12-27-m4f-graph-budget.md) 已在 RTX 4070 SUPER 完成五種配置的正確性與流量比較，五組各 18/18。[M4-G](devlog/2026-12-29-m4g-graph-sweep.md) 九種到達間隔與長度組合都維持逐題一致，疏落的短請求沒有觸發重播。[M4-H](devlog/2026-12-29-m4h-graph-startup.md) 已測重啟、按需建圖和相同批次反覆執行的回本點。正式流量要保留哪些圖、是否預先暖身與頻繁搶占時的成本仍待驗證。維持既有 M2 驗收條件。見 [M4-A 重跑方式](devlog/2026-12-27-m4a-rmsnorm.md)。
 
-- [ ] **Runtime 要不要保留 transformers。**（M3：先保留。server 用同一個 frontend，detokenize 用 tokenizers 的 `DecodeStream`；Qwen4 的部分仍未解）M1 的 frontend 直接用 transformers 的 tokenizer 與 `apply_chat_template`，保證 token id 和 golden 相同（HF 的 chat template 還會處理使用者文字裡的控制 token，自己重寫容易出錯）。代價是 serving 的 process 要 import transformers。M3 寫 server 時決定要不要換掉。Qwen4 的 tokenizer 需要 `trust_remote_code`，和計畫第 10 節「serving 不執行 hub 的程式碼」衝突，M5 前要有解法。
+- [ ] **Runtime 要不要保留 transformers。**（M3：先保留。server 用同一個 frontend，detokenize 用 tokenizers 的 `DecodeStream`；Qwen4 的部分仍未解）M1 的 frontend 直接用 transformers 的 tokenizer 與 `apply_chat_template`，保證 token id 和 golden 相同（HF 的 chat template 還會處理使用者文字裡的控制 token，自己重寫容易出錯）。代價是 serving 的 process 要 import transformers。M3 寫 server 時決定要不要換掉。Qwen4 的 tokenizer 需要 `trust_remote_code`，和計畫第 10 節「serving 不執行 hub 的程式碼」衝突，恢復 Qwen4 前要有解法。
 
 - [x] **Bench 用了兩個不在計畫第 9 節的東西**（M3 兩樣都支援了：`/v1/completions` 接受單一的 token id 陣列 prompt 與 `ignore_eos`；vLLM 的實際反應仍以 fixture 為準）：`/v1/completions` 的 token id 陣列 prompt，以及 vLLM 的擴充欄位 `ignore_eos`。本引擎要和 vLLM 用同一組 request 比效能的話，M3 要支援這兩樣，或者 bench 要換做法。vLLM 接不接受這兩樣，fixture 的 `completions_token_ids` 與 `completions_ignore_eos` 會錄到。
 - [ ] **Qwen4 怎麼關 thinking。** Model card 說在 `chat_template_kwargs` 設 `reasoning_effort: "off"`；vLLM 的 recipe 說在 request 頂層設 `reasoning_effort`，而且關閉要用 `"none"`，不是 `"off"`。兩種寫法 fixture 都會錄。
