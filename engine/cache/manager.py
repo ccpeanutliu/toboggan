@@ -16,6 +16,7 @@ from dataclasses import dataclass
 
 import torch
 
+from engine.cache.prefix import PrefixStore
 from engine.cache.spec import CacheSpec
 from engine.cache.view import CacheFullError, GdnState
 from engine.core.sequence import Batch, Sequence
@@ -45,6 +46,7 @@ class PagedCacheManager:
     ):
         if num_blocks < 1 or block_size < 1 or num_slots < 1:
             raise ValueError("num_blocks、block_size、num_slots 都必須 >= 1")
+        self.prefix: PrefixStore | None = None
         self.spec = spec
         self.num_blocks = num_blocks
         self.block_size = block_size
@@ -104,8 +106,12 @@ class PagedCacheManager:
 
     def free(self, seq: Sequence) -> None:
         """歸還 seq 的 block 與 slot。重複呼叫沒有作用。"""
-        self._free_blocks.extend(reversed(seq.kv_blocks))
+        if self.prefix is None:
+            self._free_blocks.extend(reversed(seq.kv_blocks))
+        else:
+            self.prefix.release(reversed(seq.kv_blocks))
         seq.kv_blocks = []
+        seq.shared_until = 0
         if seq.state_slot is not None:
             self._free_slots.append(seq.state_slot)
             seq.state_slot = None
@@ -131,6 +137,12 @@ class PagedCacheManager:
 
     # ---- state 的 snapshot 與 restore ----
 
+    def save_prefix_state(self, seq: Sequence):
+        raise NotImplementedError("cache does not support sharing this state")
+
+    def load_prefix_state(self, seq: Sequence, state) -> None:
+        raise NotImplementedError("cache does not support sharing this state")
+
     def snapshot_state(
         self, seq: Sequence, device: torch.device | str | None = None
     ) -> StateHandle:
@@ -154,6 +166,8 @@ class PagedCacheManager:
         要交回 Scheduler 做 decode 時，必須剛好剩 1 個（MTP 回滾：拿掉被拒絕的 draft token，留下修正的那個）。
         """
         slot = self._slot(seq)
+        if h.num_tokens < seq.shared_until:
+            raise ValueError("cannot rewind into shared KV")
         if h.num_tokens > seq.num_computed:
             raise ValueError(
                 f"snapshot 在位置 {h.num_tokens}，但 sequence 的 KV 只算到 {seq.num_computed}；"
@@ -182,6 +196,8 @@ class PagedCacheView:
         self.cm = cm
         self.broken = False
         self._used = False
+        self._seqs = tuple(batch.seqs)
+        self._allocations = tuple(s.kv_blocks for s in batch.seqs)
         self.starts = [s.num_computed for s in batch.seqs]
         self._slots = []
         self._blocks = []
@@ -201,6 +217,16 @@ class PagedCacheView:
             pos = torch.arange(end, device=cm.device)
             self._index.append(blocks[pos // bs] * bs + pos % bs)
 
+    def _check_owner(self, i: int) -> None:
+        seq = self._seqs[i]
+        if self.cm.prefix is not None and (
+            self._allocations[i] is not seq.kv_blocks
+            or self.starts[i] < seq.shared_until
+            or seq.state_slot != self._slots[i]
+            or seq.num_computed != self.starts[i]
+        ):
+            raise RuntimeError("stale view or attempted write into shared KV")
+
     def capacity(self, i: int) -> int:
         return len(self._blocks[i]) * self.cm.block_size
 
@@ -210,6 +236,7 @@ class PagedCacheView:
         if self._used:
             raise RuntimeError("這個 view 已經用過了；每次 forward 要重新呼叫 CacheManager.view")
         start, idx = self.starts[i], self._index[i]
+        self._check_owner(i)
         end = start + k.shape[0]
         if end != idx.numel():
             raise ValueError(
@@ -224,6 +251,7 @@ class PagedCacheView:
     def gdn_state(self, layer: int, i: int) -> GdnState:
         if self._used:
             raise RuntimeError("這個 view 已經用過了；每次 forward 要重新呼叫 CacheManager.view")
+        self._check_owner(i)
         slot = self._slots[i]
         return GdnState(conv=self.cm.conv[layer][slot], recurrent=self.cm.recurrent[layer][slot])
 
