@@ -271,3 +271,56 @@ def save_tiny(kind: str, out_dir: Path, seed: int = 0, tie: bool = False) -> Pat
     ).save_pretrained(out_dir)
     build_tokenizer(_corpus()).save_pretrained(out_dir)
     return out_dir
+
+
+def build_tiny_muse(seed: int = 0):
+    """Muse Glimmer 1.5 at 4bc2b405, transformers 5.27.0, deterministic FP32 CPU.
+
+    Preserve the real 2048-token window, grouped KV, 3:1 layer pattern, RoPE,
+    gating, final logit scaling and softcap. Use a non-square Q projection as
+    in the release. The vision branch exists only to test text-only loading.
+    """
+    from transformers import MuseGlimmerConfig, MuseGlimmerForConditionalGeneration
+
+    config = MuseGlimmerConfig(
+        text_config={
+            "vocab_size": 256,
+            "hidden_size": 64,
+            "intermediate_size": 128,
+            "num_hidden_layers": 4,
+            "num_attention_heads": 4,
+            "num_key_value_heads": 2,
+            "head_dim": 8,
+            "layer_types": ["sliding_attention"] * 3 + ["full_attention"],
+            "layer_rope_theta": [500000.0] * 3 + [0],
+            "rope_parameters": {"rope_theta": 500000.0, "rope_type": "default"},
+            "sliding_window": 2048,
+            "max_position_embeddings": 8192,
+            "pad_token_id": 0,
+            "bos_token_id": 1,
+            "eos_token_id": 2,
+        },
+        vision_config={
+            "hidden_size": 32,
+            "intermediate_size": 64,
+            "num_hidden_layers": 1,
+            "num_attention_heads": 4,
+            "patch_size": 2,
+        },
+        architectures=["MuseGlimmerForConditionalGeneration"],
+        dtype="float32",
+        image_token_id=255,
+        video_token_id=254,
+        out_hidden_size=128,
+        projector_hidden_size=32,
+        attn_implementation="eager",
+    )
+    with torch.random.fork_rng(devices=[]), torch.device("cpu"), torch.no_grad():
+        torch.random.default_generator.manual_seed(seed)
+        model = MuseGlimmerForConditionalGeneration(config)
+        # Non-constant norm scales expose omitted or misplaced normalizations.
+        for param in model.model.language_model.parameters():
+            if param.ndim == 1:
+                param.add_(torch.randn_like(param) * 0.05)
+    model.generation_config.eos_token_id = [2, 3]
+    return model.float().eval()
