@@ -8,7 +8,7 @@
 
 **[A100 80 GB 操作指南｜從更新 main、驗證 Muse Glimmer 1.5 30B 到啟動帶金鑰的 API](docs/muse-runbook.md)**
 
-[現行 Roadmap](docs/ROADMAP.md) · [M6 結果](docs/M6.md) · [快取與草稿驗證](docs/m6-runbook.md) · [M5 Muse 分階段計畫](docs/M5-MUSE.md) · [DeepSeek 研究交接](docs/ROADMAP.md#deepseek-從哪裡接回)
+[現行 Roadmap](docs/ROADMAP.md) · [M7 結果](docs/M7.md) · [量化、分工與搬移驗證](docs/m7-runbook.md) · [M6 結果](docs/M6.md) · [快取與草稿驗證](docs/m6-runbook.md) · [M5 Muse 分階段計畫](docs/M5-MUSE.md) · [DeepSeek 研究交接](docs/ROADMAP.md#deepseek-從哪裡接回)
 
 [HTTP API 與服務金鑰](docs/server-auth.md) · 服務預設只聽 `127.0.0.1`。對外監聽前請設定 `TOBOGGAN_API_KEY`，跨機連線請使用 TLS。
 
