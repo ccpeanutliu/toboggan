@@ -35,6 +35,8 @@ def _bad_json(rank, size):
 def test_collect_and_failure_cleanup(monkeypatch, tmp_path):
     import tempfile
 
+    tmp_path = tmp_path / "分工 測試"
+    tmp_path.mkdir()
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     previous = {p.pid for p in mp.active_children()}
     interface = os.environ.get("GLOO_SOCKET_IFNAME")

@@ -34,7 +34,7 @@ def _worker(rank, size, fn, args, backend, root, timeout):
             torch.cuda.set_device(rank)
         dist.init_process_group(
             backend=backend,
-            init_method=(root / "store").as_uri(),
+            store=dist.FileStore(str(root / "store"), size),
             rank=rank,
             world_size=size,
             timeout=timedelta(seconds=timeout),
