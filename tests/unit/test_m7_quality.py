@@ -19,3 +19,10 @@ def test_quality_overlap_and_nll():
 def test_missing_denominator():
     with pytest.raises(ValueError):
         compare(torch.zeros(1, 5), torch.ones(1, 5), torch.tensor([0]))
+
+
+@pytest.mark.parametrize("target", [-100, 5, 1])
+def test_ignored_or_infinite_perplexity_rejected(target):
+    x = torch.tensor([[999.0, 0, 0, 0, 0]])
+    with pytest.raises(ValueError):
+        compare(x, x, torch.tensor([target]))

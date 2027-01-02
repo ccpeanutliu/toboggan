@@ -1,5 +1,7 @@
 """Fixed M7-A screening metrics on identical next-token contexts."""
 
+import math
+
 import torch
 
 
@@ -10,6 +12,8 @@ def compare(reference, candidate, targets):
         or reference.shape[1] < 5
         or reference.shape[0] == 0
         or targets.shape != (reference.shape[0],)
+        or targets.dtype != torch.long
+        or torch.any((targets < 0) | (targets >= reference.shape[1]))
     ):
         raise ValueError("expected aligned logits and one target per row")
     ref, got = reference.float(), candidate.float()
@@ -31,6 +35,8 @@ def compare(reference, candidate, targets):
         candidate_ppl=float(quant.double().exp()),
         ppl_change=float((quant - base).double().expm1()),
     )
+    if not all(math.isfinite(x) for x in metrics.values()):
+        raise ValueError("nonfinite metrics")
     metrics["numerical_screen"] = (
         metrics["top1"] >= 0.95
         and metrics["top5"] >= 0.90
