@@ -74,6 +74,10 @@ class MuseOps:
             q, k = apply_rope(q, k, cos, sin)
         return q, k, project("v")
 
+    def combine(self, projected: Tensor) -> Tensor:
+        """Row-parallel workers sum the partial projection before normalization."""
+        return projected
+
     def finish(self, layer: int, x: Tensor, attention_output: Tensor) -> Tensor:
         """Gate the ungated [tokens, heads, head_dim] result and finish both residuals."""
         cfg = self.cfg
@@ -87,13 +91,13 @@ class MuseOps:
         # avoid holding the full normalized prompt across attention.
         gate = F.linear(self._input_norm(layer, x), weight("self_attn.gate_proj"))
         gated = attention_output.flatten(1) * torch.sigmoid(gate)
-        projected = F.linear(gated, weight("self_attn.o_proj"))
+        projected = self.combine(F.linear(gated, weight("self_attn.o_proj")))
         x = x + centered_rms_norm(projected, weight("post_attention_layernorm"), cfg.post_norm_eps)
         hidden = centered_rms_norm(x, weight("pre_feedforward_layernorm"), cfg.rms_norm_eps)
         activated = silu_and_mul(
             F.linear(hidden, weight("mlp.gate_proj")), F.linear(hidden, weight("mlp.up_proj"))
         )
-        down = F.linear(activated, weight("mlp.down_proj"))
+        down = self.combine(F.linear(activated, weight("mlp.down_proj")))
         return x + centered_rms_norm(down, weight("post_feedforward_layernorm"), cfg.post_norm_eps)
 
     def final(self, x: Tensor) -> Tensor:
